@@ -38,9 +38,9 @@ def test_exact_five_and_teacher_only_final_marks(clients,monkeypatch):
         assert a['question']['question_text']==prompt and a['index']==i and a['turn']==i and not a['question']['is_follow_up']
         assert 115<a['remaining_seconds']<=120
         a=good(s.post(f'/api/oral-sessions/{sid}/answer',json={'turn':i,'transcript':f'Sample answer {i}'}))
-        assert len(a['responses'])==i+1 and a['ai_proposed_marks'] is None
+        assert len(a['responses'])==(i+1 if i<4 else 0) and a['ai_proposed_marks'] is None
         assert all('evaluation' not in r for r in a['responses'])
-    assert a['complete'] and a['status']=='TEACHER_REVIEW_REQUIRED' and 'question' not in a and len(calls)==5
+    assert a['complete'] and a['status']=='SUBMITTED' and 'question' not in a and len(calls)==5
     assert s.post(f'/api/oral-sessions/{sid}/answer',json={'turn':5,'transcript':'Extra answer'}).status_code==409
     review=good(t.get(f'/api/courses/{cid}/oral-review'))
     a=next(row for row in review if row['id']==sid);assert a['ai_proposed_marks']==20
@@ -49,7 +49,7 @@ def test_exact_five_and_teacher_only_final_marks(clients,monkeypatch):
         good(t.put(f"/api/oral-sessions/{sid}/questions/{q['id']}/review",json={'marks':4,'feedback':'Add justification.'}))
     final=good(t.post(f'/api/oral-sessions/{sid}/finalize'));assert final['confirmed_marks']==20
     visible=good(s.get(f'/api/oral-sessions/{sid}'));assert visible['confirmed_marks'] is None and visible['percentage'] is None and visible['reviews']==[]
-    assert all('evaluation' not in r and 'proposed_marks' not in r for r in visible['responses'])
+    assert visible['status']=='SUBMITTED' and visible['responses']==[] and visible['submitted_count']==5
 
 
 def test_server_timeout_draft_and_closed_browser_recovery(clients,monkeypatch):
@@ -67,10 +67,10 @@ def test_server_timeout_draft_and_closed_browser_recovery(clients,monkeypatch):
     clock[0]+=timedelta(seconds=480)
     # The server recovery job advances elapsed questions even without a student request.
     pending,active=formal.collect_due_vivas();assert pending and not active
-    a=good(s.get(f'/api/oral-sessions/{sid}'));assert a['complete'] and len(a['responses'])==5
-    assert a['responses'][1]['transcript']=='Another saved partial answer'
-    assert all(r['transcript']=='' for r in a['responses'][2:])
+    a=good(s.get(f'/api/oral-sessions/{sid}'));assert a['complete'] and a['responses']==[] and a['submitted_count']==5
     review=next(r for r in good(t.get(f'/api/courses/{cid}/oral-review')) if r['id']==sid)
+    assert review['responses'][1]['transcript']=='Another saved partial answer'
+    assert all(r['transcript']=='' for r in review['responses'][2:])
     assert all(r['evaluation']['timed_out'] for r in review['responses'])
     assert all(r['proposed_marks']==0 for r in review['responses'][2:])
     assert s.put(f'/api/oral-sessions/{sid}/draft',json={'turn':4,'revision':5,'transcript':'Too late'}).status_code==409

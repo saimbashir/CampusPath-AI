@@ -3,6 +3,8 @@ from datetime import datetime,timedelta
 from collections import defaultdict,Counter
 import asyncio
 import logging
+import httpx
+from pydantic import ValidationError
 from fastapi import APIRouter,Depends,HTTPException,BackgroundTasks
 from pydantic import Field,model_validator
 from sqlalchemy import select,update,or_
@@ -18,6 +20,7 @@ from app.ai import grounded
 from app.mastery.engine import update_mastery,revision_dates
 router=APIRouter(prefix='/api')
 QUESTION_SECONDS=120
+EVALUATION_SECONDS=120
 log=logging.getLogger("campuspath.formal_viva")
 class VivaConfig(Input):
     count:int=Field(default=5,ge=1,le=30)
@@ -127,16 +130,34 @@ async def _evaluate_saved_response(response_id):
         if not r or r.provider!='PENDING REVIEW':return
         s=db.get(OralSession,r.session_id);ex=db.get(VivaExam,s.viva_id);q=db.get(VivaQuestion,r.question_id)
         if s.status=='FINALIZED':return
+        if db.scalar(select(OralReview.id).where(OralReview.session_id==s.id,OralReview.question_id==r.question_id)):return
         question={**q.content,'question_text':q.prompt,'current_prompt':q.prompt,'question_id':q.id,'marks':q.marks,'allow_follow_up':False}
         transcript=r.transcript;rubric=ex.config['rubric'];sources=q.content.get('sources',[]);timed_out=bool(r.evaluation.get('timed_out'))
     try:
-        evaluation,provider=await asyncio.wait_for(grounded.evaluate(question,transcript,[],rubric,sources),timeout=20)
+        # Grading happens after the answer is committed, independently of the question clock.
+        # The provider client already performs bounded transient retries.
+        evaluation,provider=await asyncio.wait_for(grounded.evaluate(question,transcript,[],rubric,sources),timeout=EVALUATION_SECONDS)
         proposed=evaluation.get('marks')
         if proposed is not None and not 0<=proposed<=question['marks']:raise ValueError('Invalid marks')
         evaluation={**evaluation,'follow_up':'','follow_up_citations':[]}
+        if proposed is None:
+            evaluation['failure_reason']='Provider unavailable or insufficient source evidence; manual review or an authorized retry is required.'
     except Exception as exc:
-        log.warning('Formal viva evaluation failed: %s',type(exc).__name__)
-        evaluation=unavailable_feedback('AI evaluation unavailable. Answer saved; teacher review required.');provider='PROVIDER FALLBACK';proposed=None
+        # Never store or display raw provider response bodies, keys, or student text in logs.
+        if isinstance(exc,(TimeoutError,httpx.TimeoutException)):
+            reason='Evaluation timed out.'
+        elif isinstance(exc,httpx.HTTPStatusError):
+            reason=f'AI service returned HTTP {exc.response.status_code}.'
+        elif isinstance(exc,httpx.TransportError):
+            reason='AI service connection failed.'
+        elif isinstance(exc,ValidationError):
+            reason='AI response failed structured-output validation.'
+        elif isinstance(exc,ValueError):
+            reason='AI response failed source, rubric or marks validation.'
+        else:
+            reason='AI evaluation could not be completed.'
+        log.warning('Formal viva evaluation failed: %s (%s)',type(exc).__name__,reason)
+        evaluation=unavailable_feedback('Answer saved. No AI marks were assigned.');evaluation['failure_reason']=reason;provider='PROVIDER FALLBACK';proposed=None
     evaluation['timed_out']=timed_out
     with SessionLocal() as db:
         # Lock the parent, so a finalized teacher review cannot be overwritten.
@@ -144,11 +165,13 @@ async def _evaluate_saved_response(response_id):
         if not r:return
         s=locked_session(db,r.session_id)
         if s.status=='FINALIZED':return
+        if db.scalar(select(OralReview.id).where(OralReview.session_id==s.id,OralReview.question_id==r.question_id)):return
         db.execute(update(OralResponse).where(OralResponse.id==response_id,OralResponse.provider=='PENDING REVIEW').values(evaluation=evaluation,provider=provider,proposed_marks=proposed));db.commit()
 
 def schedule_evaluations(db,s,tasks):
     if tasks is None or s.status=='FINALIZED':return
-    for rid in db.scalars(select(OralResponse.id).where(OralResponse.session_id==s.id,OralResponse.provider=='PENDING REVIEW')):
+    reviewed=select(OralReview.question_id).where(OralReview.session_id==s.id)
+    for rid in db.scalars(select(OralResponse.id).where(OralResponse.session_id==s.id,OralResponse.provider=='PENDING REVIEW',~OralResponse.question_id.in_(reviewed))):
         # Idempotent conditional result write protects concurrent recovery requests.
         tasks.add_task(evaluate_saved_response,rid)
 
@@ -202,7 +225,7 @@ def collect_due_vivas():
         for sid in ids:
             s=db.get(OralSession,sid)
             if s:finish_expired(db,s)
-        pending=list(db.scalars(select(OralResponse.id).join(OralSession,OralSession.id==OralResponse.session_id).where(OralResponse.provider=='PENDING REVIEW',OralSession.status!='FINALIZED').order_by(OralResponse.id).limit(20)))
+        pending=list(db.scalars(select(OralResponse.id).join(OralSession,OralSession.id==OralResponse.session_id).where(OralResponse.provider=='PENDING REVIEW',OralSession.status!='FINALIZED',~select(OralReview.id).where(OralReview.session_id==OralResponse.session_id,OralReview.question_id==OralResponse.question_id).exists()).order_by(OralResponse.id).limit(20)))
         active=db.scalar(select(OralSession.id).where(OralSession.status=='IN_PROGRESS').limit(1)) is not None
     return pending,active
 
@@ -239,6 +262,8 @@ def session_payload(db,s,ex,teacher=False,tasks=None):
     result={'id':s.id,'viva_id':ex.id,'title':ex.title,'course_id':ex.course_id,'status':s.status,'index':s.cursor,'turn':s.turn,'total':len(questions),'total_marks':ex.config['total_marks'],'expires':s.expires,'created':s.created,'complete':complete,'follow_up_depth':0,'immediate_feedback':False,'ai_proposed_marks':total_ai if teacher else None,'confirmed_marks':confirmed if teacher else None,'percentage':round(100*confirmed/ex.config['total_marks'],1) if teacher and confirmed is not None else None,'review_required':True}
     result['responses']=[{'id':r.id,'question_id':r.question_id,'prompt':r.prompt,'transcript':r.transcript,'depth':r.depth,'created':r.created,**({'evaluation':{k:v for k,v in r.evaluation.items() if k not in ('follow_up','follow_up_citations')},'proposed_marks':r.proposed_marks,'provider':r.provider} if feedback else {})} for r in records]
     result['reviews']=[{'question_id':r.question_id,'marks':r.marks,'feedback':r.feedback,'flagged':r.flagged,'finalized':r.finalized} for r in reviews.values()] if teacher else []
+    if complete and not teacher:
+        result.update(status='SUBMITTED',responses=[],submitted_count=len({r.question_id for r in records}),reviews=[])
     if not complete:
         q=questions[s.cursor];clock=s.next_prompt or {}
         deadline=datetime.fromisoformat(clock['deadline'])
@@ -422,6 +447,27 @@ def queue(cid:int,tasks:BackgroundTasks,q:str='',user=Depends(current_user),db=D
     course_access(db,user,cid,True)
     rows=db.scalars(select(OralSession).join(VivaExam,VivaExam.id==OralSession.viva_id).join(User,User.id==OralSession.student_id).where(VivaExam.course_id==cid).order_by(OralSession.created.desc()).limit(300)).all()
     return [session_payload(db,s,db.get(VivaExam,s.viva_id),True,tasks=tasks) for s in rows if q.lower() in (db.get(User,s.student_id).name+' '+db.get(User,s.student_id).university_id).lower()]
+@router.post('/oral-sessions/{sid}/questions/{qid}/retry-evaluation')
+def retry_evaluation(sid:int,qid:int,tasks:BackgroundTasks,user=Depends(current_user),db=Depends(get_db)):
+    s,ex=session_access(db,user,sid,True)
+    s=locked_session(db,sid)
+    if s.status!='TEACHER_REVIEW_REQUIRED':raise HTTPException(409,'Only submitted, unfinalized sessions can be retried.')
+    if qid not in s.question_ids:raise HTTPException(404,'Question not in this session.')
+    if db.scalar(select(OralReview.id).where(OralReview.session_id==sid,OralReview.question_id==qid)):
+        raise HTTPException(409,'Teacher-confirmed marks cannot be replaced by an AI retry.')
+    response=db.scalar(select(OralResponse).where(OralResponse.session_id==sid,OralResponse.question_id==qid).order_by(OralResponse.turn.desc()).limit(1))
+    if not response or not response.transcript.strip():raise HTTPException(409,'There is no answer to evaluate.')
+    if response.proposed_marks is not None or response.provider=='PENDING REVIEW':raise HTTPException(409,'This answer is already evaluated or queued.')
+    if response.provider not in ('PROVIDER FALLBACK','TEACHER REVIEW','AI PROVISIONAL'):raise HTTPException(409,'This answer cannot be retried.')
+    # An authorized course teacher may request one retry. Failed results remain durable.
+    if response.id in _evaluating:raise HTTPException(409,'Evaluation is already running. Refresh the review.')
+    timed_out=bool((response.evaluation or {}).get('timed_out'))
+    response.provider='PENDING REVIEW';response.evaluation={**unavailable_feedback('Answer saved. AI evaluation queued.'),'timed_out':timed_out}
+    rid=response.id
+    audit(db,user,'viva evaluation retried',rid);db.commit()
+    tasks.add_task(evaluate_saved_response,rid)
+    return {'queued':True,'message':'Evaluation queued. Refresh AI review to see the result.'}
+
 @router.put('/oral-sessions/{sid}/questions/{qid}/review')
 def review(sid:int,qid:int,data:ReviewMarks,user=Depends(current_user),db=Depends(get_db)):
     s,ex=session_access(db,user,sid,True);finish_expired(db,s)
@@ -434,6 +480,8 @@ def review(sid:int,qid:int,data:ReviewMarks,user=Depends(current_user),db=Depend
     r=db.scalar(select(OralReview).where(OralReview.session_id==sid,OralReview.question_id==qid))
     if not r:r=OralReview(session_id=sid,question_id=qid,teacher_id=user.id);db.add(r)
     r.marks=data.marks;r.feedback=data.feedback;r.flagged=data.flagged;r.teacher_id=user.id
+    for saved in db.scalars(select(OralResponse).where(OralResponse.session_id==sid,OralResponse.question_id==qid,OralResponse.provider=='PENDING REVIEW')):
+        saved.provider='TEACHER REVIEW';saved.evaluation={**unavailable_feedback('Teacher reviewed this answer before AI grading completed.'),'timed_out':bool(saved.evaluation.get('timed_out'))}
     audit(db,user,'viva marks reviewed',f'{sid}:{qid}');db.commit();return session_payload(db,s,ex,True)
 
 def finalize(db,s,ex,user,automated=False):
@@ -443,17 +491,9 @@ def finalize(db,s,ex,user,automated=False):
     if {r.question_id for r in reviews}!=set(s.question_ids):db.rollback();raise HTTPException(409,'Review every main question before finalizing.')
     if any(r.flagged for r in reviews):db.rollback();raise HTTPException(409,'Resolve flagged evaluations before finalizing.')
     for r in reviews:
-        r.finalized=True;q=db.get(VivaQuestion,r.question_id)
-        if q.topic_id and not automated:
-            m=db.scalar(select(Mastery).where(Mastery.student_id==s.student_id,Mastery.topic_id==q.topic_id))
-            if not m:m=Mastery(student_id=s.student_id,topic_id=q.topic_id,probability=.2,attempts=0,correct=0);db.add(m);db.flush()
-            before=m.probability;correct=r.marks/q.marks>=.7;after=before+.35*(update_mastery(before,correct,q.content['difficulty'],guess=.1)-before)
-            changed=db.execute(update(Mastery).where(Mastery.id==m.id,Mastery.attempts==m.attempts,Mastery.probability==before).values(probability=after,attempts=Mastery.attempts+1,correct=Mastery.correct+int(correct),last_practiced=now()))
-            if changed.rowcount!=1:db.rollback();raise HTTPException(409,'Learning evidence changed concurrently. Retry finalization.')
-            db.refresh(m);r.mastery_before=before;r.mastery_after=after
-            for due in revision_dates(now(),after):db.add(Revision(student_id=s.student_id,topic_id=q.topic_id,due=due))
-    total=round(sum(r.marks for r in reviews),2)
-    notify(db,s.student_id,ex.course_id,f'oral-final:{s.id}',ex.title+' graded',f'{ex.title} has been reviewed. Contact your teacher for feedback.','formal-viva')
+        r.finalized=True
+    # Official marks belong to the teacher record only. Do not generate student-facing
+    # grading notifications or change the student's private practice mastery/revision queue.
     audit(db,user,'viva auto-finalized' if automated else 'viva finalized',s.id);db.commit();db.refresh(s)
 
 def auto_finalize(db,s,ex):

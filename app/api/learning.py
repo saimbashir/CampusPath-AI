@@ -74,6 +74,8 @@ async def tutor(cid:int,data:TutorInput,user=Depends(current_user),db=Depends(ge
         elif data.mode=='Roman Urdu':answer='Yeh aap ke accessible course material ka relevant hissa hai. Offline mode mein nayi translation generate nahi hoti; sample bilingual notes hon to neeche dikhayi jati hain.\n\n'+chunks[0]['text']
         else:answer='From your course material:\n\n'+'\n\n'.join(c['text'] for c in chunks[:2])
     db.add(Conversation(student_id=user.id,course_id=cid,mode='tutor',question=data.question,answer=answer))
+    from app.models import User
+    user=db.scalar(select(User).where(User.id==user.id).with_for_update().execution_options(populate_existing=True))
     profile=dict(user.profile or {});profile['mode']=data.mode;user.profile=profile;db.commit()
     return {'answer':answer,'sources':[c for c in chunks if c['id'] in source_ids],'provider_status':status,'retrieval_status':retrieval_status,'mode':data.mode}
 def quiz_payload(db,run):

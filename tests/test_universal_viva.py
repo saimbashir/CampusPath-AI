@@ -59,8 +59,8 @@ def test_runtime_course_material_viva_audio_review_analytics(clients,monkeypatch
         ws.send_bytes(b'\0\x10'*4096);ws.send_json({'type':'finish'});assert ws.receive_json()['type']=='transcribing';transcript=ws.receive_json();assert transcript['review_required'] and not transcript['raw_audio_stored']
     monkeypatch.setattr(grounded,'enabled',lambda:True);monkeypatch.setattr(grounded,'structured_generation',structured_fake)
     result=good(s.post(f"/api/oral-sessions/{session['id']}/answer",json={'turn':0,'transcript':transcript['text']}))
-    assert result['status']=='TEACHER_REVIEW_REQUIRED' and result['ai_proposed_marks'] is None and result['confirmed_marks'] is None
-    assert 'evaluation' not in result['responses'][0]
+    assert result['status']=='SUBMITTED' and result['ai_proposed_marks'] is None and result['confirmed_marks'] is None
+    assert result['responses']==[] and result['submitted_count']==1
     teacher_result=good(t.get(f'/api/courses/{cid}/oral-review'))[0]
     assert teacher_result['ai_proposed_marks']==4 and sum(c['marks'] for c in teacher_result['responses'][0]['evaluation']['scoring'])==4
     review=good(t.put(f"/api/oral-sessions/{session['id']}/questions/{qid}/review",json={'marks':4.5,'feedback':'Good answer with sufficient explanation.'}))
@@ -70,7 +70,7 @@ def test_runtime_course_material_viva_audio_review_analytics(clients,monkeypatch
     student=good(s.get(f"/api/oral-sessions/{session['id']}"));assert student['confirmed_marks'] is None and student['reviews']==[]
     analytics=good(t.get(f'/api/courses/{cid}/viva-analytics'));assert analytics['class_average']==90 and analytics['finalized']==1
     directory=good(t.get(f'/api/courses/{cid}/students'));assert directory[0]['viva_average']==90
-    assert any('has been reviewed' in x['message'] for x in good(s.get('/api/notifications')))
+    assert not any('has been reviewed' in x['message'] for x in good(s.get('/api/notifications')))
     assert not any('4.5/5' in x['message'] for x in good(s.get('/api/notifications')))
 
 def test_followup_requests_never_extend_fixed_assigned_viva(clients,monkeypatch):
@@ -84,8 +84,8 @@ def test_followup_requests_never_extend_fixed_assigned_viva(clients,monkeypatch)
         return await structured_fake(instruction,context,schema)
     monkeypatch.setattr(grounded,'enabled',lambda:True);monkeypatch.setattr(grounded,'structured_generation',evaluator)
     first=good(s.post(f"/api/oral-sessions/{session['id']}/answer",json={'turn':0,'transcript':'Sequence numbers order bytes.'}))
-    assert first['complete'] and first['turn']==1 and len(first['responses'])==1 and 'question' not in first
-    assert first['ai_proposed_marks'] is None and 'evaluation' not in first['responses'][0]
+    assert first['complete'] and first['turn']==1 and first['submitted_count']==1 and first['responses']==[] and 'question' not in first
+    assert first['ai_proposed_marks'] is None and first['responses']==[]
     assert good(t.get(f'/api/courses/{cid}/oral-review'))[0]['ai_proposed_marks']==4
     assert len(calls)==1 and calls[0]['conversation']==[]
     assert s.post(f"/api/oral-sessions/{session['id']}/answer",json={'turn':1,'transcript':'replay'}).status_code==409
@@ -119,7 +119,7 @@ def test_evaluator_bad_citation_falls_back_without_marks(clients,monkeypatch):
         r=await structured_fake(instruction,context,schema);r.citations=[grounded.Citation(chunk_id=999999,quote='Invented outside-source evidence')];return r
     monkeypatch.setattr(grounded,'enabled',lambda:True);monkeypatch.setattr(grounded,'structured_generation',invalid)
     r=good(s.post(f"/api/oral-sessions/{session['id']}/answer",json={'turn':0,'transcript':'A sample explanation of producers.'}))
-    assert r['complete'] and r['ai_proposed_marks'] is None and 'provider' not in r['responses'][0]
+    assert r['complete'] and r['ai_proposed_marks'] is None and r['responses']==[]
     assert good(t.get(f'/api/courses/{cid}/oral-review'))[0]['responses'][0]['provider']=='PROVIDER FALLBACK'
 
 def test_flags_limits_and_finish_unanswered(clients):
@@ -138,7 +138,7 @@ def test_teacher_confirmation_required_and_no_unreviewed_mastery(clients,monkeyp
     before=good(s.get(f'/api/courses/{cid}/students/2/progress'))['mastery']
     monkeypatch.setattr(grounded,'enabled',lambda:True);monkeypatch.setattr(grounded,'structured_generation',structured_fake)
     final=good(s.post(f"/api/oral-sessions/{session['id']}/answer",json={'turn':0,'transcript':'Producers store energy through conversion of sunlight.'}))
-    assert final['status']=='TEACHER_REVIEW_REQUIRED' and final['confirmed_marks'] is None
+    assert final['status']=='SUBMITTED' and final['confirmed_marks'] is None
     assert good(t.get(f'/api/courses/{cid}/oral-review'))[0]['ai_proposed_marks']==4
     assert good(s.get(f'/api/courses/{cid}/students/2/progress'))['mastery']==before
     assert final['reviews']==[]

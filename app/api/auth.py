@@ -11,7 +11,8 @@ from app.auth.security import current_user, hasher, check_password, digest, DUMM
 from app.config import COOKIE_SECURE, SESSION_HOURS
 router=APIRouter(prefix='/api/auth')
 def public(user):
-    return dict(id=user.id,name=user.name,email=user.email,university_id=user.university_id,role=user.role,profile=user.profile)
+    profile=dict(user.profile or {});photo=profile.pop('_private_photo',None)
+    return dict(id=user.id,name=user.name,email=user.email,university_id=user.university_id,role=user.role,profile=profile,photo_version=photo.get('version') if isinstance(photo,dict) else None)
 def teacher_self_registration_enabled():
     return os.getenv('ALLOW_SELF_REGISTER_TEACHERS', 'false').strip().lower() == 'true'
 
