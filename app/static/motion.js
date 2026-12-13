@@ -18,13 +18,19 @@
   if (cores <= 2 || mem <= 2 || (cores <= 4 && mem <= 4) || (navigator.connection && navigator.connection.saveData)) lite();
   window.addEventListener('cp3d-lost', lite);
 
+  /* Keep interactive cards stable so pointer motion cannot skew text or controls. */
+  function steady(el) {
+    return !!el.querySelector('form, textarea, input, select, button, a[href], summary, details, [tabindex], table, .graph, canvas');
+  }
+
+
   /* 1. Spotlight: moves a soft highlight with the pointer across the card under it. */
   let frame = 0;
   let pending = null;
   document.addEventListener('pointermove', function (event) {
     if (!finePointer.matches || reduce.matches || document.hidden || document.documentElement.classList.contains('cp-lite')) return;
     const card = event.target && event.target.closest ? event.target.closest('.card') : null;
-    if (!card) return;
+    if (!card || steady(card)) return;
     pending = { card: card, x: event.clientX, y: event.clientY };
     if (frame) return;
     frame = requestAnimationFrame(function () {
@@ -108,7 +114,6 @@
     el.classList.remove('cp3d-tilt');
     ['--t3x', '--t3y', '--t3x-n', '--t3y-n'].forEach(function (k) { el.style.removeProperty(k); });
   }
-  function steady(el) { return !!el.querySelector('form, textarea, input, select, table, .graph, canvas'); }
   document.addEventListener('pointermove', function (event) {
     if (!finePointer.matches || reduce.matches || document.hidden || document.documentElement.classList.contains('cp-lite')) return;
     const el = event.target && event.target.closest ? event.target.closest(TILT) : null;
