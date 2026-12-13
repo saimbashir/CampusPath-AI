@@ -361,3 +361,21 @@
   .content .cp3d-in, .features .cp3d-in { animation-duration: .3s !important; }
 }
 @media (max-width: 640px) { :root { --pt-k: .35; } }
+
+/* A submitted viva is a stable reading surface. */
+#main.content[data-stable-result],
+#main.content[data-stable-result] *,
+#main.content[data-stable-result] *::before,
+#main.content[data-stable-result] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+#main.content[data-stable-result] .cp3d-tilt,
+#main.content[data-stable-result] .cp3d-in,
+#main.content[data-stable-result] .cp3d-wait {
+  transform: none !important;
+  filter: none !important;
+  opacity: 1 !important;
+  will-change: auto !important;
+}

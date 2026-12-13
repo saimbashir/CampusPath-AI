@@ -20,7 +20,7 @@
 
   /* Keep interactive cards stable so pointer motion cannot skew text or controls. */
   function steady(el) {
-    return !!el.querySelector('form, textarea, input, select, button, a[href], summary, details, [tabindex], table, .graph, canvas');
+    return !!(el.closest && el.closest('[data-stable-result]')) || !!el.querySelector('form, textarea, input, select, button, a[href], summary, details, [tabindex], table, .graph, canvas');
   }
 
 
@@ -45,6 +45,7 @@
   const numeric = /^(\d+(?:\.\d+)?)(%?)$/;
   function countUp(el) {
     if (el.dataset.counted) return;
+    if (el.closest && el.closest('[data-stable-result]')) return;
     const text = el.textContent.trim();
     const match = numeric.exec(text);
     if (!match) return;
@@ -161,6 +162,7 @@
       watched.forEach(el=>{if(!el.isConnected){io.unobserve(el);watched.delete(el);}});
       const limit = window.innerHeight * 0.96;
       document.querySelectorAll(REVEAL).forEach(function (el) {
+        if (el.closest && el.closest('[data-stable-result]')) return;
         if (el.dataset.cp3d) return;
         el.dataset.cp3d = '1';
         const r = el.getBoundingClientRect();

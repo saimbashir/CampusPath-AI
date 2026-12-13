@@ -35,9 +35,9 @@ function clearSubmittedVivaReminder(id){
 let assignedVivaPoll=null;
 function refreshAssignedVivaCards(){
  const panel=$('#formal-exam-list'),cid=state.cid,user=state.user;
- if(state.page!=='formal-viva'||!panel||!cid||user?.role!=='student'||assignedVivaPoll?.panel===panel)return;
+ if(state.page!=='formal-viva'||!panel||!cid||user?.role!=='student'||$('#main')?.dataset.stableResult==='true'||assignedVivaPoll?.panel===panel)return;
  const request=quietStudentGet(`/courses/${cid}/vivas`);assignedVivaPoll={panel,request};
- request.then(rows=>{if(state.user===user&&state.cid===cid&&state.page==='formal-viva'&&panel.isConnected)paintAssignedVivaList(rows);}).catch(()=>{}).finally(()=>{if(assignedVivaPoll?.request===request)assignedVivaPoll=null;});
+ request.then(rows=>{if(state.user===user&&state.cid===cid&&state.page==='formal-viva'&&$('#main')?.dataset.stableResult!=='true'&&panel.isConnected)paintAssignedVivaList(rows);}).catch(()=>{}).finally(()=>{if(assignedVivaPoll?.request===request)assignedVivaPoll=null;});
 }
 function refreshStudentWorkspace(){
  const user=state.user;if(user?.role!=='student'||document.hidden)return;
