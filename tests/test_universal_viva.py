@@ -67,10 +67,13 @@ def test_runtime_course_material_viva_audio_review_analytics(clients,monkeypatch
     assert review['confirmed_marks'] is None
     final=good(t.post(f"/api/oral-sessions/{session['id']}/finalize"));assert final['confirmed_marks']==4.5 and final['percentage']==90
     assert t.post(f"/api/oral-sessions/{session['id']}/finalize").status_code==409
-    student=good(s.get(f"/api/oral-sessions/{session['id']}"));assert student['confirmed_marks'] is None and student['reviews']==[]
+    student=good(s.get(f"/api/oral-sessions/{session['id']}"))
+    assert student['status']=='FINALIZED' and student['confirmed_marks']==4.5 and student['percentage']==90
+    assert student['reviews'][0]['feedback']=='Good answer with sufficient explanation.'
     analytics=good(t.get(f'/api/courses/{cid}/viva-analytics'));assert analytics['class_average']==90 and analytics['finalized']==1
     directory=good(t.get(f'/api/courses/{cid}/students'));assert directory[0]['viva_average']==90
-    assert not any('has been reviewed' in x['message'] for x in good(s.get('/api/notifications')))
+    notices=good(s.get('/api/notifications'))
+    assert any(x['title']=='Viva results are ready' and 'reviewed by your teacher' in x['message'] for x in notices)
     assert not any('4.5/5' in x['message'] for x in good(s.get('/api/notifications')))
 
 def test_followup_requests_never_extend_fixed_assigned_viva(clients,monkeypatch):

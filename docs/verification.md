@@ -45,7 +45,7 @@ npm install
 node integration.cjs
 ```
 
-Activate the project's Python environment first. If `python` points elsewhere, set `CAMPUSPATH_TEST_PYTHON` to the full virtual-environment Python executable for the integration command. Node/jsdom are optional QA dependencies, not required to run CampusPath. `dom-check.cjs` remains an additional fixture-rendering check; run `export_fixtures.py` against a seeded demo database first.
+Activate the project's Python environment first. Set `CAMPUSPATH_TEST_DEMO_PASSWORD` to the local seeded account password before running `integration.cjs`; the QA script reads it from the environment. If `python` points elsewhere, set `CAMPUSPATH_TEST_PYTHON` to the full virtual-environment Python executable for the integration command. Node/jsdom are optional QA dependencies, not required to run CampusPath. `dom-check.cjs` remains an additional fixture-rendering check; run `export_fixtures.py` against a seeded demo database first.
 
 The small lexical retrieval smoke benchmark from the prior release remains in `retrieval_benchmark.json`; it is not a representative retrieval-quality study.
 

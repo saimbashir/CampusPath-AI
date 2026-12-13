@@ -62,7 +62,7 @@ async def build_questions(evidence, count, difficulty=None):
 def practice_payload(run):
     settings=run.settings; questions=settings['practice_questions']; answers=settings.get('practice_answers',{}); count=len(questions)
     complete=run.finished or run.cursor>=count
-    result={'id':run.id,'complete':complete,'index':run.cursor,'total':count,'expires':run.expires,'mode':run.mode,'material_based':True,'provider':settings['practice_provider'],'coverage_notice':settings.get('coverage_notice','')}
+    result={'id':run.id,'complete':complete,'index':run.cursor,'total':count,'expires':run.expires,'mode':run.mode,'material_based':True,'provider':settings['practice_provider'],'coverage_notice':settings.get('coverage_notice',''),'revision_focused':bool(settings.get('revision_focused'))}
     if not complete:
         q=questions[run.cursor]
         result['question']={k:q[k] for k in ('prompt','options','difficulty','bloom')};result['question']['id']=-(run.cursor+1)

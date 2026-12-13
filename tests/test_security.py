@@ -1,11 +1,12 @@
 from datetime import timedelta
 import pytest
+import re
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from app.main import app
 from app.db import SessionLocal
 from app.models import TeacherKey,Session,ResetToken,User,now
-from app.auth.security import digest
+from app.auth.security import digest,hasher
 
 @pytest.mark.parametrize('path',['/api/courses','/api/admin/overview','/api/courses/1/students','/api/courses/1/students/2/progress','/teacher/students'])
 def test_unauthenticated_sensitive_routes(setup,path):
@@ -30,36 +31,54 @@ def test_teacher_course_boundaries(clients):
 def registration(**overrides):
     return dict(name='New Person',email='new@example.com',university_id='NEW-1',password='Long-Safe-Pass!2026',confirm_password='Long-Safe-Pass!2026',**overrides)
 
+@pytest.fixture
+def mail_capture(monkeypatch):
+    monkeypatch.setenv('SMTP_HOST','mail.test')
+    monkeypatch.setenv('SMTP_FROM','campuspath@test.invalid')
+    monkeypatch.setenv('SMTP_USER','')
+    monkeypatch.setenv('SMTP_PASSWORD','')
+    monkeypatch.setenv('EMAIL_VERIFICATION_PEPPER','test-only-pepper')
+    sent=[]
+    monkeypatch.setattr('app.api.auth.send_email',lambda recipient,subject,body:sent.append((recipient,body)))
+    return sent
+
+def register_and_verify(client,body,sent):
+    pending=client.post('/api/auth/register',json=body)
+    assert pending.status_code==202,pending.text
+    code=re.search(r'\b(\d{8})\b',sent[-1][1]).group(1)
+    verified=client.post('/api/auth/register/verify',json={'email':body['email'],'code':code})
+    assert verified.status_code==200,verified.text
+    return verified
+
 @pytest.mark.parametrize('key',['wrong-key','revoked-key-for-testing','expired-key-for-testing',''])
-def test_teacher_invites_fail_closed(setup,key,monkeypatch):
+def test_teacher_invites_fail_closed(setup,key,monkeypatch,mail_capture):
     monkeypatch.setenv('ALLOW_SELF_REGISTER_TEACHERS', 'false')
     c=TestClient(app)
     assert c.post('/api/auth/register',json=registration(role='teacher',teacher_key=key)).status_code==403
 
-def test_single_use_invite_and_no_privilege_escalation(setup,monkeypatch):
+def test_single_use_invite_and_no_privilege_escalation(setup,monkeypatch,mail_capture):
     monkeypatch.setenv('ALLOW_SELF_REGISTER_TEACHERS', 'false')
     c=TestClient(app)
     assert c.post('/api/auth/register',json=registration(role='admin')).status_code==422
     body=registration(role='teacher',teacher_key='valid-key-for-testing')
-    assert c.post('/api/auth/register',json=body).status_code==201
+    register_and_verify(c,body,mail_capture)
     body.update(email='another@example.com',university_id='NEW-2')
     assert c.post('/api/auth/register',json=body).status_code==403
 
-def test_duplicate_registration_does_not_burn_invite(setup,monkeypatch):
+def test_duplicate_registration_does_not_burn_invite(setup,monkeypatch,mail_capture):
     monkeypatch.setenv('ALLOW_SELF_REGISTER_TEACHERS', 'false')
     c=TestClient(app);data=registration(role='teacher',teacher_key='valid-key-for-testing');data['email']='saim@campuspath.demo'
     assert c.post('/api/auth/register',json=data).status_code==409
     data['email']='new@example.com'
-    assert c.post('/api/auth/register',json=data).status_code==201
+    register_and_verify(c,data,mail_capture)
 
-def test_optional_teacher_self_registration_and_course_isolation(setup, monkeypatch):
+def test_optional_teacher_self_registration_and_course_isolation(setup, monkeypatch,mail_capture):
     monkeypatch.setenv('ALLOW_SELF_REGISTER_TEACHERS', 'true')
     c=TestClient(app)
     assert c.get('/api/health').json()['teacher_self_registration'] is True
     assert c.post('/api/auth/register',json=registration(role='admin')).status_code==422
-    created=c.post('/api/auth/register',json=registration(role='teacher'))
-    assert created.status_code==201,created.text
-    assert created.json()['role']=='teacher'
+    created=register_and_verify(c,registration(role='teacher'),mail_capture)
+    assert created.json()['user']['role']=='teacher'
     logged=c.post('/api/auth/login',json={'email':'new@example.com','password':'Long-Safe-Pass!2026'})
     assert logged.status_code==200,logged.text
     c.headers['X-CSRF-Token']=logged.json()['csrf']
@@ -70,7 +89,7 @@ def test_optional_teacher_self_registration_and_course_isolation(setup, monkeypa
     assert new_course.status_code==201,new_course.text
     course=new_course.json()
     s=TestClient(app)
-    assert s.post('/api/auth/register',json={**registration(role='student'),'email':'learner@example.com','university_id':'NEW-2'}).status_code==201
+    register_and_verify(s,{**registration(role='student'),'email':'learner@example.com','university_id':'NEW-2'},mail_capture)
     login=s.post('/api/auth/login',json={'email':'learner@example.com','password':'Long-Safe-Pass!2026'})
     assert login.status_code==200
     s.headers['X-CSRF-Token']=login.json()['csrf']
@@ -129,7 +148,11 @@ def test_teacher_private_notes(clients):
     assert o.get(path).status_code==404
     assert len(t.get(path).json())==1
 
-def test_repeated_successful_login_does_not_exhaust_failure_budget(clients):
-    c,_=clients('saim@campuspath.demo')
+def test_repeated_successful_login_does_not_exhaust_failure_budget(setup):
+    with SessionLocal() as db:
+        user=db.scalar(select(User).where(User.email=='saim@campuspath.demo'))
+        user.password=hasher.hash('Long-Safe-Pass!2026')
+        db.commit()
+    c=TestClient(app)
     for _ in range(9):
-        assert c.post('/api/auth/login',json={'email':'saim@campuspath.demo','password':'CampusPath-Demo!2026'}).status_code==200
+        assert c.post('/api/auth/login',json={'email':'saim@campuspath.demo','password':'Long-Safe-Pass!2026'}).status_code==200

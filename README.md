@@ -69,16 +69,9 @@ python -m uvicorn app.main:app --reload
 
 Open **http://127.0.0.1:8000**. Internet is needed to install packages. After installation, the deterministic demo, lexical retrieval and browser interface work offline. Browser speech recognition may still require an online browser service; typed practice works offline.
 
-## Demo accounts — local synthetic data only
+## Demo accounts ? local synthetic data only
 
-| Role | Email | Password |
-|---|---|---|
-| Student, Saim Bashir, 23F-1234 | saim@campuspath.demo | CampusPath-Demo!2026 |
-| Another student | ahmed@campuspath.demo | CampusPath-Demo!2026 |
-| Teacher | teacher@campuspath.demo | CampusPath-Demo!2026 |
-| Administrator | admin@campuspath.demo | CampusPath-Demo!2026 |
-
-Enrollment code: `AI-FALL26-DEMO`. Seeded starting mastery values and people are demonstration data. Newly submitted answers, grades and notes are real persisted application records. Do not deploy this seeded database for real users or reuse demo passwords. Seed runs are idempotent for an already-seeded database; they do not reset your work.
+Local walkthroughs use seeded synthetic student and teacher accounts. Use the demo buttons on the local login page; demo access is disabled when `DEMO_MODE=false`. Do not carry a seeded demo database into a public deployment or reuse its credentials. Hosted instances need a fresh database and separately configured administrator/faculty accounts.
 
 ## First real course
 
@@ -147,7 +140,7 @@ node dom-check.cjs
 node integration.cjs
 ```
 
-Run UI fixture export against a fresh seeded demo database. The integration check creates a temporary database and connects DOM form/click events to FastAPI TestClient; set CAMPUSPATH_TEST_PYTHON to your virtual environment Python when it is not the active python. Fixture checks use API-exported data; they do not measure layout or use a real browser. No screenshots are supplied because actual browser rendering was unavailable. Do not treat these checks as desktop/Android visual verification.
+Run UI fixture export against a fresh seeded demo database. The integration check creates a temporary database and connects DOM form/click events to FastAPI TestClient; set CAMPUSPATH_TEST_PYTHON to your virtual environment Python when it is not the active python, and set CAMPUSPATH_TEST_DEMO_PASSWORD to the local seeded account password before running integration.cjs. Fixture checks use API-exported data; they do not measure layout or use a real browser. No screenshots are supplied because actual browser rendering was unavailable. Do not treat these checks as desktop/Android visual verification.
 
 ## Docker
 

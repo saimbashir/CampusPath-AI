@@ -4,8 +4,8 @@ This is a repeatable demonstration using original, included teaching notes. The 
 
 ## Prepare the course
 
-1. Start the app with START.bat (Windows) or sh start.sh (macOS/Linux). Sign in as teacher@campuspath.demo with CampusPath-Demo!2026.
-2. Create a Computer Networks course/section. Copy its generated enrollment code. In another browser profile, sign in as saim@campuspath.demo and join that course. Separate tabs share a session, so use separate profiles or a private window.
+1. Start the app with START.bat (Windows) or sh start.sh (macOS/Linux). Sign in using a seeded local teacher demo account.
+2. Create a Computer Networks course/section. Copy its generated enrollment code. In another browser profile, sign in using a seeded local student demo account and join that course. Separate tabs share a session, so use separate profiles or a private window.
 3. As the teacher, upload sample_data/universal/CN_Lecture_01.pdf and CN_Lecture_02.pdf using the material upload screen. They contain switching/routing and TCP notes. Original text versions are alongside the PDFs.
 4. Open Material curriculum. Select both files, extract the structure, inspect the proposed concepts and exact citations, then approve. Correct chapter/page metadata if needed. All selected filters intersect, so clear incompatible filters before broadening the selection.
 5. Enable material-only if required. Existing questions or assignments without supporting chunk IDs are excluded from student use under this policy. The source catalog shows the chunk IDs needed in the editors.
@@ -13,9 +13,9 @@ This is a repeatable demonstration using original, included teaching notes. The 
 ## Create and publish a viva
 
 1. Open Create viva in the active course. Select both PDFs and Saim Bashir (or leave the students selection empty for every enrolled student).
-2. Set title to Computer Networks — Lectures 01–02, 5 questions, 25 marks, 20 minutes, Mixed difficulty, and Oral Viva question type. Keep question review and teacher marks review enabled. Start with follow-up depth 1 and immediate feedback enabled. Optional availability timestamps are handled in UTC by the server.
-3. Generate drafts. In demo mode these are extractive prompts supported by actual passages. With configured language-model settings, generation proposes varied questions and expected answers, validates exact quotations and separately checks material support. Unsupported or invalid generation is rejected.
-4. Inspect expected concepts, acceptable points, source quotations and marks. Edit or regenerate any draft that is unclear. Editing/regeneration requires approval again. Approve all five and publish. The server requires the configured question count and exact total marks.
+2. Set title to Computer Networks - Lectures 01-02, 5 questions per student and 25 marks. The default creates a 25-question pool and gives each student a different random set within their group of 6; teachers can choose groups of 8 or the same set for everyone. Review and teacher marks review stay enabled; official marks and feedback remain hidden until finalization. Follow-up questions and immediate feedback are disabled for this fixed-time assessment. Optional availability timestamps are handled in UTC by the server.
+3. Generate the pool. If only part of the requested questions passes source checks, those supported questions are saved as drafts and shown to the teacher. The teacher can review them and generate the remaining questions. In demo mode drafts are extractive prompts supported by actual passages; a live provider proposes varied questions and expected answers, validates exact quotations and separately checks material support.
+4. Inspect expected concepts, acceptable points, source quotations and marks for every draft. Edit or regenerate unclear drafts. Approve only after review, then publish. The server checks that the full pool is approved and that every student receives the same total marks. Random sets are unique within each group of 6 or 8; the next group gets a new shuffled mix.
 5. Published questions are immutable. Create another viva if an already published paper must change. Each student has one saved session per viva, which can be resumed.
 
 ## Student oral flow
@@ -30,8 +30,8 @@ This is a repeatable demonstration using original, included teaching notes. The 
 
 1. Open Viva marks review and search by student name or university ID.
 2. Read each question's transcripts, expected points, citations and AI rubric breakdown. Enter a confirmed mark and feedback for every main question. Flag uncertain responses for attention; flagged items prevent finalization.
-3. Finalize after all reviews are complete. This commits official marks once, creates the student's grade notification and updates mapped concept evidence once per question. Repeated finalization is rejected.
-4. The student can see their own confirmed results. The teacher can see the course's Viva analytics and directory averages. Another student cannot view this session.
+3. Finalize after all reviews are complete. This commits official marks once, creates a notification for the student and updates mapped concept evidence once per question. Repeated finalization is rejected.
+4. The student sees their own confirmed marks and teacher-approved AI feedback in the viva history. Their dashboard refreshes the confirmed viva average within 5 seconds. The teacher can see course Viva analytics and directory averages. Another student cannot view this session.
 5. Scores such as 20/25 or 21/25 are examples, not forced output. Actual marks follow submitted answers, provider evaluation and teacher decisions.
 
 ## Configure semantic AI and speech

@@ -33,6 +33,6 @@ OCR_SCANNED_PDF=os.getenv('OCR_SCANNED_PDF','true').lower()=='true'
 MAX_OCR_PAGES=max(0,min(500,int(os.getenv('MAX_OCR_PAGES','60'))))
 # AI generation tuning for free-tier providers (small requests, a few retries).
 LLM_EXCERPTS_PER_CALL=max(3,min(40,int(os.getenv('LLM_EXCERPTS_PER_CALL','12'))))
-LLM_QUESTIONS_PER_CALL=max(1,min(15,int(os.getenv('LLM_QUESTIONS_PER_CALL','6'))))
-LLM_TIMEOUT_SECONDS=max(10,min(300,int(os.getenv('LLM_TIMEOUT_SECONDS','90'))))
-LLM_MAX_RETRIES=max(0,min(6,int(os.getenv('LLM_MAX_RETRIES','3'))))
+LLM_QUESTIONS_PER_CALL=max(1,min(15,int(os.getenv('LLM_QUESTIONS_PER_CALL','15'))))
+LLM_TIMEOUT_SECONDS=max(10,min(300,int(os.getenv('LLM_TIMEOUT_SECONDS','45'))))
+LLM_MAX_RETRIES=max(0,min(6,int(os.getenv('LLM_MAX_RETRIES','1'))))

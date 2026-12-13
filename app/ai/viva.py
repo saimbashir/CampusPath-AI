@@ -36,15 +36,16 @@ async def material_questions(evidence,count,language,difficulty):
     from app.ai import grounded
     from app.services.materials import spread
     from app.ai.viva_variation import material_candidates, material_concept
+    from app.config import LLM_EXCERPTS_PER_CALL
     # Bound provider work while spreading the selected coverage across the file(s).
-    sampled=spread(evidence,min(len(evidence),max(12,count*3)))
+    sampled=spread(evidence,min(len(evidence),LLM_EXCERPTS_PER_CALL,max(6,count*2)))
     mapping={s['id']:s for s in sampled}
     if grounded.enabled():
         try:
             questions,status=await asyncio.wait_for(grounded.questions(sampled,[],{
                 'count':count,'total_marks':count,'personal_practice':True,'difficulty':difficulty,
                 'question_types':['Oral Viva'],'language':language,
-                'coverage_instruction':'Use the requested language. For Roman Urdu use Latin letters. Ask concise standalone exam-style questions (one or two short sentences, at most 200 characters). Name the actual concept. Never paste an excerpt, filename, page number, quotation, or answer into the question. Keep source references in citations only. Questions must test distinct knowledge when supported. No outside facts or invented examples.'}),timeout=45)
+                'coverage_instruction':'Use the requested language. For Roman Urdu use Latin letters. Ask concise standalone exam-style questions (one or two short sentences, at most 200 characters). Name the actual concept. Never paste an excerpt, filename, page number, quotation, or answer into the question. Keep source references in citations only. Questions must test distinct knowledge when supported. No outside facts or invented examples.'}),timeout=25)
             output=[]
             for q in questions:
                 sources=[mapping[c.chunk_id] for c in q.citations if c.chunk_id in mapping]

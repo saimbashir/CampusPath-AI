@@ -36,7 +36,8 @@ def private_progress(db,sid,cid,result):
     result['readiness_factors']={'components':[],'coverage':None,'accuracy':avg(values),'methodology':result['readiness_detail']['methodology']}
     turns=list(db.scalars(select(VivaTurn).join(VivaSession,VivaSession.id==VivaTurn.session_id).where(VivaSession.student_id==sid,VivaSession.course_id==cid)))
     result['private_practice']={'quiz_sessions':len(runs),'quiz_answers':len(values),'viva_answers':len(turns),'viva_ai_average':avg([t.proposed_score for t in turns if t.proposed_score is not None])}
-    result['viva_average']=result['private_practice']['viva_ai_average'];result['viva_reviewed_count']=0
+    # Keep viva_average scoped to teacher-confirmed assigned grades from snapshot().
+    # Provisional practice scores remain separately available under private_practice.
     result['status']='NOT ASSESSED' if not values else 'RECORDED PRACTICE'
     result['misconceptions']=sorted(mistakes,key=lambda m:m['created'],reverse=True)[:30]
     result['history']=[]  # legacy posterior history mixes official and practice assessments

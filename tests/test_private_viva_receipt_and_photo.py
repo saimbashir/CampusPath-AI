@@ -4,14 +4,14 @@ from PIL import Image
 from fastapi.testclient import TestClient
 from app.main import app
 from app.db import SessionLocal
-from app.models import OralSession,Notification
+from app.models import OralSession
 from app.ai import grounded
 from app.api import formal_viva as formal
 from tests.test_universal_viva import course_flow,create_exam,MATERIALS
 from tests.test_workflows import good
 
 
-def test_failed_grading_can_retry_saved_answer_and_receipt_stays_private(clients,monkeypatch):
+def test_failed_grading_retry_and_teacher_finalized_result_reaches_only_its_student(clients,monkeypatch):
     t,s,cid,rid,_=course_flow(clients,*MATERIALS[2]);ex=create_exam(t,cid,rid)
     outsider,_=clients('other@campuspath.demo')
     async def fail(*args):raise TimeoutError()
@@ -37,15 +37,25 @@ def test_failed_grading_can_retry_saved_answer_and_receipt_stays_private(clients
     assert after['ai_proposed_marks']==4 and after['responses'][0]['evaluation']['missing_points']==['Sequence numbers']
     assert t.post(path).status_code==409
     good(t.put(f'/api/oral-sessions/{sid}/questions/{qid}/review',json={'marks':4,'feedback':'Teacher-only feedback'}))
+    pending=good(s.get(f'/api/oral-sessions/{sid}'))
+    assert pending['status']=='SUBMITTED' and pending['responses']==[] and pending['confirmed_marks'] is None
     final=good(t.post(f'/api/oral-sessions/{sid}/finalize'));assert final['confirmed_marks']==4
     assert t.post(path).status_code==409
     student=good(s.get(f'/api/oral-sessions/{sid}'))
-    assert student==receipt
-    assert good(s.get(f'/api/courses/{cid}/oral-history'))[0]==receipt
-    with SessionLocal() as db:
-        uid=db.get(OralSession,sid).student_id
-        db.add(Notification(user_id=uid,course_id=cid,event_key=f'oral-final:{sid}',title='Old graded result',message='Private marks',target='formal-viva'));db.commit()
-    assert not any(n['title']=='Old graded result' for n in good(s.get('/api/notifications')))
+    assert student['status']=='FINALIZED' and student['confirmed_marks']==4 and student['percentage']==80
+    assert student['responses'][0]['evaluation']['incorrect_points']==['One incorrect term']
+    assert student['responses'][0]['evaluation']['missing_points']==['Sequence numbers']
+    assert student['reviews'][0]['feedback']=='Teacher-only feedback'
+    assert good(s.get(f'/api/courses/{cid}/oral-history'))[0]==student
+    assigned=good(s.get(f'/api/courses/{cid}/vivas'))[0]
+    assert assigned['result_available'] is True
+    inbox=good(s.get('/api/notifications'))
+    result_notice=next(n for n in inbox if n['title']=='Viva results are ready')
+    assert result_notice['target']=='formal-viva' and 'reviewed by your teacher' in result_notice['message']
+    progress=good(s.get(f"/api/courses/{cid}/students/{s.get('/api/auth/me').json()['user']['id']}/progress"))
+    assert progress['viva_average']==80 and progress['viva_reviewed_count']==1
+    assert outsider.get(f'/api/oral-sessions/{sid}').status_code==404
+    assert all(n['title']!='Viva results are ready' for n in good(outsider.get('/api/notifications')))
 
 
 def image_bytes():

@@ -39,6 +39,7 @@ def payload(db,session):
             result['question']['language']=entry['language']
     result['material_based']=bool(session.topic_ids and isinstance(session.topic_ids[0],dict))
     result['private_practice']=True
+    result['revision_focused']=bool(result['material_based'] and session.topic_ids[0].get('revision_focused'))
     if result['material_based'] and any(isinstance(item,dict) and item.get('style')=='Revision practice' for item in session.topic_ids):
         result['coverage_notice']='Offline practice includes revision of the selected concepts. For more varied AI-generated questions, use a configured live AI provider or select a wider slide range.'
     elif result['material_based'] and session.topic_ids[0].get('requested_count',result['total'])>result['total']:
@@ -55,6 +56,10 @@ async def start(cid:int,data:VivaStart,user=Depends(current_user),db=Depends(get
         from app.services.materials import MaterialScope,resolve
         scope=MaterialScope(resource_ids=data.resource_ids,chapters=data.chapters,page_from=data.page_from,page_to=data.page_to,heading=data.heading)
         evidence=resolve(db,cid,scope,limit=None)
+        focused=False
+        if data.focus_revision:
+            from app.services.adaptive_practice import focus_sources
+            evidence,focused=focus_sources(db,user.id,cid,evidence)
         # Throttle generation independently of the existing per-answer limit.
         throttle(db,'material-practice:'+str(user.id),10)
         try:questions=await material_questions(evidence,data.count,data.language,data.difficulty)
@@ -70,7 +75,7 @@ async def start(cid:int,data:VivaStart,user=Depends(current_user),db=Depends(get
         topic_ids=[]
         for question in questions:
             source=question['sources'][0]
-            topic_ids.append({**question,'topic_id':anchor.id,'topic_name':material_concept(source) or 'Selected course material','requested_count':data.count})
+            topic_ids.append({**question,'topic_id':anchor.id,'topic_name':material_concept(source) or 'Selected course material','requested_count':data.count,'revision_focused':focused})
     else:
         if data.topic_id:
             topics=[t for t in topics if t.id==data.topic_id]

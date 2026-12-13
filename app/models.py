@@ -36,6 +36,19 @@ class ResetToken(Base):
     digest = Column(String(64), primary_key=True)
     user_id = Column(ForeignKey('users.id'), nullable=False)
     expires = Column(DateTime, nullable=False)
+class EmailVerification(Base):
+    __tablename__ = 'email_verifications'
+    email = Column(String(254), primary_key=True)
+    university_id = Column(String(80), unique=True, nullable=False)
+    name = Column(String(120), nullable=False)
+    password = Column(Text, nullable=False)
+    role = Column(String(12), nullable=False)
+    profile = Column(JSON, default=dict, nullable=False)
+    teacher_key_digest = Column(String(64), nullable=True)
+    code_digest = Column(String(64), nullable=False)
+    attempts = Column(Integer, default=0, nullable=False)
+    expires = Column(DateTime, nullable=False)
+    created = Column(DateTime, default=now)
 class LoginThrottle(Base):
     __tablename__ = 'login_throttle'
     key = Column(String(64), primary_key=True)

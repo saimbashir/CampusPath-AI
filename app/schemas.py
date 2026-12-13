@@ -72,6 +72,7 @@ class TutorInput(Input):
     teacher_only:bool=False
     mode: Literal['Simple English','Detailed','Roman Urdu','Step-by-step','Analogy','Worked Example','Code Example','Exam Focus','Socratic Mode'] = 'Simple English'
 class StartQuiz(Input):
+    focus_revision:bool=False
     material_based:bool=False
     resource_ids:list[int]=Field(default_factory=list,max_length=100)
     chapters:list[str]=Field(default_factory=list,max_length=100)
@@ -124,6 +125,15 @@ class ResetInput(Input):
     password: str = Field(min_length=12,max_length=128)
 class EmailInput(Input):
     email: str = Field(max_length=254)
+    @field_validator('email')
+    @classmethod
+    def valid_email(cls,v):
+        import re
+        if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',v):
+            raise ValueError('Enter a valid email address')
+        return v.lower()
+class VerifyRegistration(EmailInput):
+    code: str = Field(min_length=8,max_length=8,pattern=r'^\d{8}$')
 
 class SubmissionInput(Input):
     text:str=Field(default='',max_length=12000)
@@ -143,6 +153,7 @@ class PasswordChange(Input):
     old_password:str=Field(min_length=1,max_length=128)
     new_password:str=Field(min_length=12,max_length=128)
 class VivaStart(Input):
+    focus_revision:bool=False
     topic_id:int|None=None
     count:int=Field(default=30,ge=1,le=30)
     material_based:bool=False

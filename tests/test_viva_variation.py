@@ -41,18 +41,20 @@ def test_formal_question_pool_requires_exact_approved_set(clients):
     from app.models import Course
     with SessionLocal() as db: code=db.get(Course,cid).enrollment_code
     good(peer.post('/api/courses/join',json={'code':code}))
-    ex=good(teacher.post(f'/api/courses/{cid}/vivas',json={'title':'Individual oral exams','scope':{'resource_ids':[rid]},'config':{'count':2,'total_marks':10,'personalize_questions':True}}),201)
+    ex=good(teacher.post(f'/api/courses/{cid}/vivas',json={'title':'Individual oral exams','scope':{'resource_ids':[rid]},'config':{'count':2,'total_marks':10,'question_rotation_size':6,'question_pool_size':6}}),201)
     evidence=good(teacher.post(f'/api/courses/{cid}/material-query',json={'resource_ids':[rid]}))[0]
     created=[]
-    for i in range(7):
+    for i in range(6):
         q={'question_text':f'Explain part {i+1} of the concept using the provided notes.', 'marks':5,
            'expected_concepts':['The course material'], 'acceptable_answer_points':['Explain correctly'],
            'citations':[{'chunk_id':evidence['id'],'quote':evidence['text']}], 'approved':True}
         created.append(good(teacher.post(f"/api/vivas/{ex['id']}/questions",json=q),201))
-    assert teacher.post(f"/api/vivas/{ex['id']}/publish").status_code==409
-    for q in created[-1]['questions'][2:]:good(teacher.post(f"/api/vivas/{ex['id']}/questions/{q['id']}/review",json={'approved':False}))
+    extra={'question_text':'Explain one more part of the concept from the provided notes.', 'marks':5,
+           'expected_concepts':['The course material'], 'acceptable_answer_points':['Explain correctly'],
+           'citations':[{'chunk_id':evidence['id'],'quote':evidence['text']}], 'approved':True}
+    assert teacher.post(f"/api/vivas/{ex['id']}/questions",json=extra).status_code==409
     published=good(teacher.post(f"/api/vivas/{ex['id']}/publish"))
-    assert published['count']==2 and len([q for q in published['questions'] if q['approved']])==2
+    assert published['count']==2 and len([q for q in published['questions'] if q['approved']])==6
     a=good(student.post(f"/api/vivas/{ex['id']}/start"))
     b=good(peer.post(f"/api/vivas/{ex['id']}/start"))
     assert a['total']==2 and b['total']==2
@@ -64,6 +66,8 @@ def test_formal_question_pool_requires_exact_approved_set(clients):
     with SessionLocal() as db:
         from app.models import OralSession
         x=db.get(OralSession,a['id']); y=db.get(OralSession,b['id'])
-        assert len(x.question_ids)==len(y.question_ids)==2
-        assert len(set(x.question_ids))==2
-        assert x.question_ids==y.question_ids==[q['id'] for q in published['questions'] if q['approved']]
+    approved={q['id'] for q in published['questions'] if q['approved']}
+    assert len(x.question_ids)==len(y.question_ids)==2
+    assert len(set(x.question_ids))==len(set(y.question_ids))==2
+    assert x.question_ids!=y.question_ids
+    assert set(x.question_ids)<=approved and set(y.question_ids)<=approved

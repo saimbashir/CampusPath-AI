@@ -16,11 +16,14 @@ async def lifespan(_app):
     from app.services.bootstrap import ensure_accounts
     ensure_accounts()
     resume_pending()
+    from app.ai.providers import open_shared_client,close_shared_client
+    open_shared_client()
     deadline_worker=asyncio.create_task(formal_viva.viva_deadline_worker())
     try:yield
     finally:
         deadline_worker.cancel()
         await asyncio.gather(deadline_worker,return_exceptions=True)
+        await close_shared_client()
 app=FastAPI(title='CampusPath AI',version='0.7.0',docs_url='/api/docs' if DEMO_MODE else None,redoc_url=None,lifespan=lifespan)
 from app.http_limits import BodyLimitMiddleware
 app.add_middleware(BodyLimitMiddleware,limit=MAX_UPLOAD+1024*1024)
@@ -66,7 +69,7 @@ async def conflict(request,exc):
 @app.get('/api/health')
 def health():
     import os
-    return {'max_upload_mib':MAX_UPLOAD//(1024*1024),'stt_configured':bool(os.getenv('SPEECH_API_KEY') and os.getenv('STT_MODEL')),'tts_configured':bool(os.getenv('SPEECH_API_KEY') and os.getenv('TTS_MODEL')),'status':'ok','demo_mode':DEMO_MODE,'teacher_self_registration':auth.teacher_self_registration_enabled(),'assigned_viva_policy':'fixed-approved-120s-v1','review_profile_policy':'private-receipt-photo-v1','version':'0.7.0','voice':'PCM WebSocket with energy VAD, per-turn STT and controlled playback'
+    return {'max_upload_mib':MAX_UPLOAD//(1024*1024),'stt_configured':bool(os.getenv('SPEECH_API_KEY') and os.getenv('STT_MODEL')),'tts_configured':bool(os.getenv('SPEECH_API_KEY') and os.getenv('TTS_MODEL')),'email_verification_configured':auth.registration_email_ready(),'status':'ok','demo_mode':DEMO_MODE,'teacher_self_registration':auth.teacher_self_registration_enabled(),'assigned_viva_policy':'fixed-approved-120s-v1','review_profile_policy':'private-receipt-photo-v1','viva_reminder_policy':'student-status-v1','adaptive_practice_policy':'evidence-revision-v1','version':'0.7.0','voice':'PCM WebSocket with energy VAD, per-turn STT and controlled playback'
         ,'voice_transport':'websocket-pcm-vad','retrieval':'Lexical index with optional Qdrant hybrid search'}
 SHELL=ROOT/'templates'/'index.html'
 def shell_response(request:Request,private:bool=False):
@@ -77,6 +80,7 @@ def shell_response(request:Request,private:bool=False):
 @app.get('/')
 @app.get('/login')
 @app.get('/register')
+@app.get('/verify-email')
 def shell(request:Request):return shell_response(request)
 @app.get('/app')
 def app_shell(request:Request):return shell_response(request,private=True)

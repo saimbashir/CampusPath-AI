@@ -46,12 +46,25 @@ def _utc(value):
     except (ValueError,TypeError,AttributeError):return None
 
 
+def assigned_viva_state(exam,session,current):
+    """Student-specific availability; never disclose the teacher review state."""
+    if session is not None:
+        if session.status!='IN_PROGRESS':return 'SUBMITTED'
+        return 'CLOSING' if session.expires<=current else 'IN_PROGRESS'
+    config=exam.config or {}
+    ends,starts=_utc(config.get('ends')),_utc(config.get('starts'))
+    if ends and ends<=current:return 'TIMED_OUT'
+    if starts and starts>current:return 'UPCOMING'
+    return 'AVAILABLE'
+
+VIVA_REMINDER_PREFIXES=('viva-published:','viva-due:','viva-timeout:')
+
 def refresh_course_updates(db,user,cids):
     """Discover durable inbox events on the next inbox check, including for late joiners.
     Only enrolled-course teacher resources, visible assignments and published assigned vivas.
     No private uploads, drafts or other students' assessments are disclosed.
     """
-    if not cids:return
+    if not cids:return set()
     known=set(db.scalars(select(Notification.event_key).where(Notification.user_id==user.id)))
     def add(cid,key,title,message,target):
         if key not in known:
@@ -68,25 +81,35 @@ def refresh_course_updates(db,user,cids):
         add(a.course_id,f'assignment-new:{a.id}','New assignment',f'{course_name}: {a.title}. Due {due}.','assignments')
         if a.due<=current+timedelta(days=3):
             add(a.course_id,f'assignment:{a.id}','Assignment due soon',f'{course_name}: {a.title} is due {due}.','assignments')
-    sessions=dict(db.execute(select(OralSession.viva_id,OralSession.status).where(OralSession.student_id==user.id)).all())
+    sessions={session.viva_id:session for session in db.scalars(select(OralSession).join(VivaExam,VivaExam.id==OralSession.viva_id).where(OralSession.student_id==user.id,VivaExam.course_id.in_(cids)))}
+    visible_viva_keys=set()
     for ex,course_name in db.execute(select(VivaExam,Course.name).join(Course,Course.id==VivaExam.course_id).where(VivaExam.course_id.in_(cids),VivaExam.status=='PUBLISHED')):
         cfg=ex.config or {};assigned=cfg.get('student_ids') or []
         if assigned and user.id not in assigned:continue
-        if ex.id in sessions and sessions[ex.id]!='IN_PROGRESS':continue
+        status=assigned_viva_state(ex,sessions.get(ex.id),current)
+        if status in ('SUBMITTED','CLOSING'):continue
         starts,ends=_utc(cfg.get('starts')),_utc(cfg.get('ends'))
-        if ends and ends<current:continue
+        if status=='TIMED_OUT':
+            key=f'viva-timeout:{ex.id}'
+            visible_viva_keys.add(key)
+            add(ex.course_id,key,'Viva session timed out',f'{course_name}: {ex.title} closed {ends.strftime("%Y-%m-%d %H:%M UTC")}. No viva was started before the deadline.','formal-viva')
+            continue
+        visible_viva_keys.add(f'viva-published:{ex.id}')
         window=(' Opens '+starts.strftime('%Y-%m-%d %H:%M UTC')+'.' if starts else '')+(' Due '+ends.strftime('%Y-%m-%d %H:%M UTC')+'.' if ends else '')
         add(ex.course_id,f'viva-published:{ex.id}','New assigned viva',f'{course_name}: {ex.title}.{window}','formal-viva')
         if ends and ends<=current+timedelta(days=1):
+            visible_viva_keys.add(f'viva-due:{ex.id}')
             add(ex.course_id,f'viva-due:{ex.id}','Viva due soon',f'{course_name}: {ex.title} closes {ends.strftime("%Y-%m-%d %H:%M UTC")}.','formal-viva')
 
+    return visible_viva_keys
 
 def refresh(db,user):
+    visible_viva_keys=set()
     if user.role=='student':
         cids=list(db.scalars(select(Enrollment.course_id).where(Enrollment.student_id==user.id)))
         due=db.execute(select(Revision,Topic).join(Topic,Revision.topic_id==Topic.id).where(Revision.student_id==user.id,Topic.course_id.in_(cids),Revision.done.is_(False),Revision.due<=now()+timedelta(days=1))).all()
         for r,t in due:notify(db,user.id,t.course_id,f'review:{r.id}:{r.due.isoformat()}',f'Review {t.name}','A scheduled revision is due within one day or is overdue.','planner')
-        refresh_course_updates(db,user,cids)
+        visible_viva_keys=refresh_course_updates(db,user,cids)
     elif user.role=='teacher':
         for q in db.scalars(select(Question).where(Question.course_id.in_(teacher_courses(user)),Question.approved.is_(False))):
             notify(db,user.id,q.course_id,f'question:{q.id}','Question awaiting review',q.prompt[:180],'questions')
@@ -94,3 +117,4 @@ def refresh(db,user):
         for session,exam in db.execute(select(OralSession,VivaExam).join(VivaExam,VivaExam.id==OralSession.viva_id).where(VivaExam.course_id.in_(teacher_courses(user)),OralSession.status=='TEACHER_REVIEW_REQUIRED')):
             notify(db,user.id,exam.course_id,f'oral-review:{session.id}','Viva ready for marking',exam.title+' has a submitted session awaiting confirmation.','oral-review')
     db.commit()
+    return visible_viva_keys

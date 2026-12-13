@@ -99,11 +99,15 @@ async def start(cid:int,data:StartQuiz,user=Depends(current_user),db=Depends(get
         if data.bloom_distribution or data.clo_distribution:raise HTTPException(422,'Bloom/CLO quotas are available only for the reviewed question bank.')
         scope=MaterialScope(resource_ids=data.resource_ids,chapters=data.chapters,page_from=data.page_from,page_to=data.page_to,heading=data.heading,topic_ids=([data.topic_id] if data.topic_id else data.topic_ids))
         evidence=resolve(db,cid,scope,limit=None)
+        focused=False
+        if data.focus_revision and data.mode=='adaptive':
+            from app.services.adaptive_practice import focus_sources
+            evidence,focused=focus_sources(db,user.id,cid,evidence)
         throttle(db,'practice-quiz:'+str(user.id),15)
         questions,provider=await build_questions(evidence,data.count,data.difficulty)
-        if not questions:raise HTTPException(409,'Could not prepare reliable four-option questions within the generation time limit. Try fewer questions, a broader source range, or the reviewed question bank. No marks or questions were invented.')
+        if not questions:raise HTTPException(409,'Could not prepare reliable four-option questions within the generation time limit. '+('Try fewer questions or turn off personalized revision for a broader practice set. ' if focused else 'Try fewer questions, a broader source range, or the reviewed question bank. ')+'No marks or questions were invented.')
         notice='' if len(questions)==data.count else f'Only {len(questions)} of {data.count} distinct source-supported questions could be prepared. Choose more material for a longer quiz.'
-        run=QuizRun(student_id=user.id,course_id=cid,mode=data.mode,question_ids=[-i for i in range(1,len(questions)+1)],cursor=0,difficulty=1,settings={'practice_questions':questions,'practice_answers':{},'practice_provider':provider,'coverage_notice':notice,'total_marks':data.total_marks,'requested_count':data.count},hint_ids=[],question_started=now(),expires=now()+timedelta(minutes=data.minutes))
+        run=QuizRun(student_id=user.id,course_id=cid,mode=data.mode,question_ids=[-i for i in range(1,len(questions)+1)],cursor=0,difficulty=1,settings={'practice_questions':questions,'practice_answers':{},'practice_provider':provider,'coverage_notice':notice,'revision_focused':focused,'total_marks':data.total_marks,'requested_count':data.count},hint_ids=[],question_started=now(),expires=now()+timedelta(minutes=data.minutes))
         db.add(run);db.commit();return quiz_payload(db,run)
     query=select(Question).where(Question.course_id==cid,Question.approved.is_(True))
     if data.topic_id:query=query.where(Question.topic_id==data.topic_id)

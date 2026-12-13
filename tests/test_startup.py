@@ -16,7 +16,7 @@ def release(tmp_path):
 
 def test_clean_launcher_check_idempotent_and_backup(release):
     source,env,run=release
-    first=run('run.py','--check');assert 'Schema: 0004' in first.stdout
+    first=run('run.py','--check');assert 'Schema: 0005' in first.stdout
     with sqlite3.connect(source/'campuspath.db') as db:
         count=db.execute('SELECT count(*) FROM users').fetchone()[0];db.execute("UPDATE users SET name='Saved edited name' WHERE id=2");db.commit()
     run('run.py','--check','--backup')

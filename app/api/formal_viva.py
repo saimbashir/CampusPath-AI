@@ -1,12 +1,14 @@
 """Material-grounded formal oral/written assessments with immutable publication and review."""
 from datetime import datetime,timedelta
 from collections import defaultdict,Counter
+from math import comb
 import asyncio
 import logging
+from random import Random
 import httpx
 from pydantic import ValidationError
 from fastapi import APIRouter,Depends,HTTPException,BackgroundTasks
-from pydantic import Field,model_validator
+from pydantic import Field,field_validator,model_validator
 from sqlalchemy import select,update,or_
 from app.services.official_progress import visible_topic
 from app.db import get_db,SessionLocal
@@ -15,7 +17,7 @@ from app.schemas import Input
 from app.auth.security import current_user,course_access,role,audit,throttle
 from app.services.materials import MaterialScope,resolve,validate_citations
 from app.services.planning import utc_naive
-from app.services.notifications import notify
+from app.services.notifications import notify,assigned_viva_state
 from app.ai import grounded
 from app.mastery.engine import update_mastery,revision_dates
 router=APIRouter(prefix='/api')
@@ -36,12 +38,24 @@ class VivaConfig(Input):
     starts:datetime|None=None
     ends:datetime|None=None
     student_ids:list[int]=Field(default_factory=list,max_length=1000)
+    question_rotation_size:int=Field(default=0,ge=0,le=8)
+    question_pool_size:int|None=Field(default=None,ge=1,le=60)
     bloom_distribution:dict[str,int]=Field(default_factory=dict)
     question_types:list[str]=Field(default_factory=lambda:['Oral Viva'],max_length=14)
     rubric:list[grounded.RubricCriterion]=Field(default_factory=lambda:[grounded.RubricCriterion(**c) for c in grounded.DEFAULT_RUBRIC],min_length=1,max_length=12)
+    @field_validator('question_rotation_size')
+    @classmethod
+    def valid_rotation_size(cls,value):
+        if value not in (0,6,8):raise ValueError('Question rotation must be the same set, or rotate through groups of 6 or 8 students.')
+        return value
     @model_validator(mode='after')
     def valid(self):
         if abs(self.total_marks*100-round(self.total_marks*100))>.0001 or self.total_marks*100<self.count:raise ValueError('Use marks with at most two decimal places and at least 0.01 per question.')
+        if self.question_pool_size is None and self.count*(self.question_rotation_size or 1)>60:raise ValueError('This question count creates too large a question bank. Use fewer questions or a smaller rotation group.')
+        if self.question_pool_size is not None:
+            if self.question_pool_size<self.count:raise ValueError('The question pool must be at least as large as the questions each student receives.')
+            if self.question_rotation_size and comb(self.question_pool_size,self.count)<self.question_rotation_size:raise ValueError('The question pool is too small to give every student in a group a different question set.')
+            if self.question_rotation_size and round(self.total_marks*100)%self.count:raise ValueError('For random question sets, total marks must divide evenly across questions per student.')
         if abs(sum(r.weight for r in self.rubric)-100)>.001 or len({r.name for r in self.rubric})!=len(self.rubric):raise ValueError('Distinct rubric criteria must total 100%.')
         if self.starts:self.starts=utc_naive(self.starts)
         if self.ends:self.ends=utc_naive(self.ends)
@@ -60,6 +74,8 @@ class CreateViva(Input):
     config:VivaConfig=Field(default_factory=VivaConfig)
 class AddQuestion(grounded.GroundedQuestion):
     approved:bool=False
+    variant_slot:int|None=Field(default=None,ge=0,le=29)
+    variant_index:int|None=Field(default=None,ge=0,le=7)
 class PublishQuestion(Input):approved:bool
 class OralAnswer(Input):
     turn:int=Field(ge=0)
@@ -92,7 +108,7 @@ def teacher_question(q):return {'id':q.id,'approved':q.approved,**{k:v for k,v i
 
 def exam_payload(db,ex,teacher=False):
     conf=ex.config
-    result={'id':ex.id,'course_id':ex.course_id,'title':ex.title,'status':ex.status,'count':conf['count'],'total_marks':conf['total_marks'],'minutes':conf['count']*2,'starts':conf.get('starts'),'ends':conf.get('ends'),'review_required':True,'immediate_feedback':False,'personalize_questions':False,'created':ex.created}
+    result={'id':ex.id,'course_id':ex.course_id,'title':ex.title,'status':ex.status,'count':conf['count'],'total_marks':conf['total_marks'],'minutes':conf['count']*2,'starts':conf.get('starts'),'ends':conf.get('ends'),'question_rotation_size':conf.get('question_rotation_size',0),'question_pool_size':conf.get('question_pool_size'),'review_required':True,'immediate_feedback':False,'personalize_questions':False,'created':ex.created}
     if teacher:result.update(scope=ex.scope,config=conf,questions=[teacher_question(q) for q in db.scalars(select(VivaQuestion).where(VivaQuestion.viva_id==ex.id).order_by(VivaQuestion.id))])
     return result
 
@@ -255,15 +271,18 @@ async def viva_deadline_worker():
 def session_payload(db,s,ex,teacher=False,tasks=None):
     finish_expired(db,s,tasks);records,latest=latest_responses(db,s);questions=[db.get(VivaQuestion,qid) for qid in s.question_ids]
     reviews={r.question_id:r for r in db.scalars(select(OralReview).where(OralReview.session_id==s.id))}
-    complete=s.status!='IN_PROGRESS';feedback=teacher
+    complete=s.status!='IN_PROGRESS';published=s.status=='FINALIZED';feedback=teacher or (not teacher and published)
     proposed=[latest[q.id].proposed_marks if q.id in latest else (0 if complete else None) for q in questions]
     total_ai=round(sum(proposed),2) if complete and all(v is not None for v in proposed) else None
     confirmed=round(sum(r.marks for r in reviews.values()),2) if s.status=='FINALIZED' else None
-    result={'id':s.id,'viva_id':ex.id,'title':ex.title,'course_id':ex.course_id,'status':s.status,'index':s.cursor,'turn':s.turn,'total':len(questions),'total_marks':ex.config['total_marks'],'expires':s.expires,'created':s.created,'complete':complete,'follow_up_depth':0,'immediate_feedback':False,'ai_proposed_marks':total_ai if teacher else None,'confirmed_marks':confirmed if teacher else None,'percentage':round(100*confirmed/ex.config['total_marks'],1) if teacher and confirmed is not None else None,'review_required':True}
+    result={'id':s.id,'viva_id':ex.id,'title':ex.title,'course_id':ex.course_id,'status':s.status,'index':s.cursor,'turn':s.turn,'total':len(questions),'total_marks':ex.config['total_marks'],'expires':s.expires,'created':s.created,'complete':complete,'follow_up_depth':0,'immediate_feedback':False,'ai_proposed_marks':total_ai if feedback else None,'confirmed_marks':confirmed if feedback else None,'percentage':round(100*confirmed/ex.config['total_marks'],1) if feedback and confirmed is not None else None,'review_required':True}
     result['responses']=[{'id':r.id,'question_id':r.question_id,'prompt':r.prompt,'transcript':r.transcript,'depth':r.depth,'created':r.created,**({'evaluation':{k:v for k,v in r.evaluation.items() if k not in ('follow_up','follow_up_citations')},'proposed_marks':r.proposed_marks,'provider':r.provider} if feedback else {})} for r in records]
-    result['reviews']=[{'question_id':r.question_id,'marks':r.marks,'feedback':r.feedback,'flagged':r.flagged,'finalized':r.finalized} for r in reviews.values()] if teacher else []
+    result['reviews']=[{'question_id':r.question_id,'marks':r.marks,'feedback':r.feedback,'flagged':r.flagged,'finalized':r.finalized} for r in reviews.values()] if feedback else []
+    if published and not teacher:
+        result['questions']=[{'id':q.id,'question_text':q.prompt,'marks':q.marks,'topic':db.get(Topic,q.topic_id).name if q.topic_id else None} for q in questions]
     if complete and not teacher:
-        result.update(status='SUBMITTED',responses=[],submitted_count=len({r.question_id for r in records}),reviews=[])
+        result.update(status='FINALIZED' if published else 'SUBMITTED',submitted_count=len({r.question_id for r in records}))
+        if not published:result.update(responses=[],reviews=[])
     if not complete:
         q=questions[s.cursor];clock=s.next_prompt or {}
         deadline=datetime.fromisoformat(clock['deadline'])
@@ -279,7 +298,15 @@ def session_payload(db,s,ex,teacher=False,tasks=None):
 def list_vivas(cid:int,user=Depends(current_user),db=Depends(get_db)):
     course_access(db,user,cid);teacher=user.role=='teacher'
     exams=db.scalars(select(VivaExam).where(VivaExam.course_id==cid).order_by(VivaExam.id.desc())).all()
-    return [exam_payload(db,e,teacher) for e in exams if teacher or e.status=='PUBLISHED' and (not e.config.get('student_ids') or user.id in e.config['student_ids'])]
+    if teacher:return [exam_payload(db,e,True) for e in exams]
+    sessions={s.viva_id:s for s in db.scalars(select(OralSession).join(VivaExam,VivaExam.id==OralSession.viva_id).where(VivaExam.course_id==cid,OralSession.student_id==user.id))}
+    stamp=now();rows=[]
+    for ex in exams:
+        if ex.status!='PUBLISHED' or (ex.config.get('student_ids') and user.id not in ex.config['student_ids']):continue
+        session=sessions.get(ex.id)
+        rows.append({**exam_payload(db,ex),'availability':assigned_viva_state(ex,session,stamp),'session_id':session.id if session else None,'session_created':session.created if session else None,'result_available':bool(session and session.status=='FINALIZED')})
+    order={'TIMED_OUT':0,'CLOSING':1,'IN_PROGRESS':2,'AVAILABLE':3,'UPCOMING':4,'SUBMITTED':5}
+    return sorted(rows,key=lambda row:order[row['availability']])
 @router.post('/courses/{cid}/vivas',status_code=201)
 def create(cid:int,data:CreateViva,user=Depends(current_user),db=Depends(get_db)):
     course_access(db,user,cid,True);resolve(db,cid,data.scope)
@@ -297,8 +324,10 @@ def lock_draft(db,ex):
     changed=db.execute(update(VivaExam).where(VivaExam.id==ex.id,VivaExam.status=='DRAFT').values(status='DRAFT'))
     if changed.rowcount!=1:db.rollback();raise HTTPException(409,'Viva has already been published.')
 
-def store_question(db,ex,data,approved=False,sources=None,provider='MANUAL'):
-    values=data.model_dump();q=VivaQuestion(viva_id=ex.id,topic_id=data.topic_id,prompt=data.question_text,marks=data.marks,approved=approved,content={**values,'sources':sources or [],'provider':provider});db.add(q);return q
+def store_question(db,ex,data,approved=False,sources=None,provider='MANUAL',variant_slot=None,variant_index=None):
+    values=data.model_dump()
+    if variant_slot is not None and variant_index is not None:values.update(variant_slot=variant_slot,variant_index=variant_index)
+    q=VivaQuestion(viva_id=ex.id,topic_id=data.topic_id,prompt=data.question_text,marks=data.marks,approved=approved,content={**values,'sources':sources or [],'provider':provider});db.add(q);return q
 
 def validate_topic(db,ex,q):
     if q.topic_id:
@@ -310,25 +339,53 @@ def validate_topic(db,ex,q):
 @router.post('/vivas/{eid}/generate')
 async def generate(eid:int,user=Depends(current_user),db=Depends(get_db)):
     ex=exam_access(db,user,eid,True);mutable(ex);throttle(db,'formal-generation:'+str(user.id),15)
-    if db.scalar(select(VivaQuestion.id).where(VivaQuestion.viva_id==eid)):raise HTTPException(409,'Delete draft questions before regenerating the full set, or add a manual question.')
+    count=ex.config['count'];rotation_size=ex.config.get('question_rotation_size',0)
+    pool_size=ex.config.get('question_pool_size')
+    legacy_rotated=bool(rotation_size and pool_size is None)
+    existing=db.scalars(select(VivaQuestion).where(VivaQuestion.viva_id==eid).order_by(VivaQuestion.id)).all()
+    bank_size=pool_size or count*(rotation_size or 1)
+    existing_positions={(q.content.get('variant_index'),q.content.get('variant_slot')) for q in existing if q.content.get('variant_index') is not None and q.content.get('variant_slot') is not None}
+    if legacy_rotated and existing and len(existing_positions)!=len(existing):raise HTTPException(409,'This older rotating draft has manual questions without assigned pattern slots. Remove those questions before generating the remaining pool.')
+    missing_positions=[(variant,slot) for variant in range(rotation_size) for slot in range(count) if legacy_rotated and (variant,slot) not in existing_positions]
+    if not legacy_rotated:missing_positions=[]
+    if len(existing)>=bank_size:raise HTTPException(409,'The question bank is full. Review, edit or remove a draft question before generating more.')
+    missing=len(missing_positions) if legacy_rotated else bank_size-len(existing)
     context=evidence_for(db,ex);topics=[{'id':t.id,'name':t.name,'clo':t.clo,'source_ids':(t.structure or {}).get('source_ids',[])} for t in db.scalars(select(Topic).where(Topic.course_id==ex.course_id)) if visible_topic(t)]
     try:
-        qs,provider=await grounded.questions(context,topics,ex.config)
+        cents=round(ex.config['total_marks']*100);base,remainder=divmod(cents,count)
+        marks_by_slot=[(base+(slot<remainder))/100 for slot in range(count)]
+        if legacy_rotated:
+            generation_count=missing;generation_marks=sum(marks_by_slot[slot] for _,slot in missing_positions)
+        elif pool_size is not None and (rotation_size or pool_size>count):
+            generation_count=missing;generation_marks=(ex.config['total_marks']/count)*missing
+        else:
+            generation_count=missing
+            generation_marks=round(ex.config['total_marks']-sum(q.marks for q in existing),2)
+            if generation_marks<=0:raise ValueError('Saved question marks already use the full viva total. Edit the saved drafts before generating more.')
+        generation_config={**ex.config,'count':generation_count,'total_marks':generation_marks,'allow_partial_questions':True}
+        generation_config['bloom_distribution']={}
+        qs,provider=await asyncio.wait_for(grounded.questions(context,topics,generation_config,existing_prompts=[q.prompt for q in existing]),timeout=120)
+        if not qs:raise ValueError('No questions passed the source checks. Select more course material and try again.')
         for q in qs:
             validate_topic(db,ex,q)
             if q.question_type not in ex.config['question_types']:raise ValueError('Question type does not match the requested configuration.')
         if ex.config['difficulty']!='Mixed' and any(q.difficulty!=int(ex.config['difficulty']) for q in qs):raise ValueError('Generated difficulty does not match the configuration.')
-        if ex.config['bloom_distribution']:
-            from app.assessment.selection import quotas
-            expected=quotas(ex.config['bloom_distribution'],len(qs),{})
-            actual=Counter(q.bloom for q in qs)
-            if any(actual.get(k,0)!=v for k,v in expected.items()) or set(actual)-set(expected):raise ValueError('Generated Bloom distribution does not match the configuration.')
         lock_draft(db,ex)
-        if db.scalar(select(VivaQuestion.id).where(VivaQuestion.viva_id==eid)):raise HTTPException(409,'Another request added questions. Refresh the draft.')
-        for q in qs:store_question(db,ex,q,approved=not ex.config['question_review_required'],sources=validate_citations(q.citations,context),provider=provider)
+        current_ids=set(db.scalars(select(VivaQuestion.id).where(VivaQuestion.viva_id==eid)))
+        if current_ids!={q.id for q in existing}:
+            db.rollback();raise HTTPException(409,'Another request changed this draft. Refresh it before generating more questions.')
+        for index,q in enumerate(qs):
+            variant,slot=missing_positions[index] if legacy_rotated else (None,None)
+            if legacy_rotated:q.marks=marks_by_slot[slot]
+            elif pool_size is not None and (rotation_size or pool_size>count):q.marks=ex.config['total_marks']/count
+            store_question(db,ex,q,approved=not ex.config['question_review_required'],sources=validate_citations(q.citations,context),provider=provider,variant_slot=slot,variant_index=variant)
     except HTTPException:raise
     except Exception as exc:db.rollback();raise HTTPException(502,str(exc) if isinstance(exc,ValueError) else 'Question generation unavailable. Add supported questions manually or try again.')
-    audit(db,user,'viva questions generated',eid);db.commit();return exam_payload(db,ex,True)
+    audit(db,user,'viva questions generated',eid);db.commit()
+    remaining=max(0,bank_size-len(existing)-len(qs))
+    result=exam_payload(db,ex,True)
+    result['generation_notice']=(f'{len(qs)} of {missing} requested questions were generated and saved as drafts. Review them now; {remaining} remain.' if remaining else f'{len(qs)} questions were generated and saved as drafts. Review every question before approval.')
+    return result
 class GenerateMore(Input):
     count:int=Field(default=10,ge=1,le=30)
 
@@ -340,10 +397,14 @@ async def generate_more(eid:int,data:GenerateMore,user=Depends(current_user),db=
 
 @router.post('/vivas/{eid}/questions',status_code=201)
 async def add_question(eid:int,data:AddQuestion,user=Depends(current_user),db=Depends(get_db)):
-    ex=exam_access(db,user,eid,True);mutable(ex);lock_draft(db,ex);validate_topic(db,ex,data)
+    ex=exam_access(db,user,eid,True);mutable(ex);lock_draft(db,ex)
+    bank_size=ex.config.get('question_pool_size') or ex.config['count']*(ex.config.get('question_rotation_size',0) or 1)
+    if db.scalar(select(VivaQuestion.id).where(VivaQuestion.viva_id==eid).offset(bank_size-1).limit(1)):
+        raise HTTPException(409,'The question bank is full. Remove a draft question before adding another.')
+    validate_topic(db,ex,data)
     try:sources=validate_citations(data.citations,evidence_for(db,ex))
     except ValueError as exc:raise HTTPException(422,str(exc))
-    store_question(db,ex,grounded.GroundedQuestion.model_validate(data.model_dump(exclude={'approved'})),data.approved,sources);db.commit();return exam_payload(db,ex,True)
+    store_question(db,ex,grounded.GroundedQuestion.model_validate(data.model_dump(exclude={'approved','variant_slot','variant_index'})),data.approved,sources,variant_slot=data.variant_slot,variant_index=data.variant_index);db.commit();return exam_payload(db,ex,True)
 @router.put('/vivas/{eid}/questions/{qid}')
 def edit_question(eid:int,qid:int,data:AddQuestion,user=Depends(current_user),db=Depends(get_db)):
     ex=exam_access(db,user,eid,True);mutable(ex);lock_draft(db,ex);q=db.get(VivaQuestion,qid)
@@ -362,12 +423,41 @@ def question_review(eid:int,qid:int,data:PublishQuestion,user=Depends(current_us
     ex=exam_access(db,user,eid,True);mutable(ex);lock_draft(db,ex);q=db.get(VivaQuestion,qid)
     if not q or q.viva_id!=eid:raise HTTPException(404,'Question not found.')
     q.approved=data.approved;db.commit();return {'ok':True}
+
+@router.post('/vivas/{eid}/questions/approve-all')
+def approve_all_questions(eid:int,user=Depends(current_user),db=Depends(get_db)):
+    ex=exam_access(db,user,eid,True);mutable(ex);lock_draft(db,ex)
+    questions=db.scalars(select(VivaQuestion).where(VivaQuestion.viva_id==eid,VivaQuestion.approved.is_(False))).all()
+    if not questions:raise HTTPException(409,'There are no unapproved draft questions.')
+    for question in questions:question.approved=True
+    db.commit();return {'approved':len(questions)}
+
 @router.post('/vivas/{eid}/publish')
 def publish(eid:int,user=Depends(current_user),db=Depends(get_db)):
     ex=exam_access(db,user,eid,True);mutable(ex);lock_draft(db,ex);qs=db.scalars(select(VivaQuestion).where(VivaQuestion.viva_id==eid,VivaQuestion.approved.is_(True))).all()
-    count=ex.config['count']
-    if len(qs)!=count or abs(sum(q.marks for q in qs)-ex.config['total_marks'])>.001:
+    count=ex.config['count'];rotation_size=ex.config.get('question_rotation_size',0)
+    pool_size=ex.config.get('question_pool_size')
+    if pool_size is not None:
+        if len(qs)!=pool_size:raise HTTPException(409,f'Approve all {pool_size} questions in the bank before publishing. Each student will receive {count}.')
+        if (rotation_size or pool_size>count) and any(abs(q.marks-ex.config['total_marks']/count)>.001 for q in qs):raise HTTPException(409,'Every question in a random pool must have the same mark value so each student receives the same total marks.')
+    elif rotation_size:
+        expected=count*rotation_size
+        variants={(q.content.get('variant_index'),q.content.get('variant_slot')):q for q in qs}
+        if len(qs)!=expected or len(variants)!=expected or any((variant,slot) not in variants for variant in range(rotation_size) for slot in range(count)):
+            raise HTTPException(409,f'Approve exactly {expected} questions: {rotation_size} patterns with {count} questions in each.')
+        for variant in range(rotation_size):
+            marks=sum(variants[(variant,slot)].marks for slot in range(count))
+            if abs(marks-ex.config['total_marks'])>.001:raise HTTPException(409,f'Pattern {variant+1} marks must add to {ex.config["total_marks"]}.')
+    elif len(qs)!=count or abs(sum(q.marks for q in qs)-ex.config['total_marks'])>.001:
         raise HTTPException(409,'Approve exactly the configured question count, with marks adding to the configured total.')
+    if ex.config.get('bloom_distribution'):
+        from app.assessment.selection import quotas
+        expected=quotas(ex.config['bloom_distribution'],len(qs),{})
+        actual=Counter(q.content.get('bloom','Understand') for q in qs)
+        if any(actual.get(k,0)!=v for k,v in expected.items()) or set(actual)-set(expected):raise HTTPException(409,'Approved questions do not match the configured Bloom distribution. Edit or replace drafts before publishing.')
+    if pool_size is not None and rotation_size and not ex.config.get('student_ids'):
+        roster=list(db.scalars(select(Enrollment.student_id).where(Enrollment.course_id==ex.course_id).order_by(Enrollment.student_id)))
+        ex.config={**ex.config,'student_ids':roster}
     ex.config={**ex.config,'personalize_questions':False,'follow_up_depth':0,'minutes':count*2,'review_required':True,'immediate_feedback':False}
     context=evidence_for(db,ex)
     for q in qs:
@@ -377,6 +467,61 @@ def publish(eid:int,user=Depends(current_user),db=Depends(get_db)):
     from app.services.notifications import notify_published_viva
     notify_published_viva(db,ex)
     audit(db,user,'viva published',eid);db.commit();return exam_payload(db,ex,True)
+
+def combination_at(items,size,rank):
+    chosen=[];start=0
+    for remaining in range(size,0,-1):
+        for index in range(start,len(items)-remaining+1):
+            block=comb(len(items)-index-1,remaining-1)
+            if rank<block:
+                chosen.append(items[index]);start=index+1;break
+            rank-=block
+    return chosen
+
+def assigned_question_ids(db,ex,student_id):
+    count=ex.config['count'];rotation_size=ex.config.get('question_rotation_size',0)
+    questions=db.scalars(select(VivaQuestion).where(VivaQuestion.viva_id==ex.id,VivaQuestion.approved.is_(True)).order_by(VivaQuestion.id)).all()
+    pool_size=ex.config.get('question_pool_size')
+    if pool_size is not None:
+        if len(questions)!=pool_size:raise HTTPException(409,'This viva has an incomplete approved question bank. Ask your teacher to finish reviewing it.')
+        if not rotation_size:return [q.id for q in questions[:count]]
+        assigned=ex.config.get('student_ids') or []
+        roster=sorted(set(assigned)) if assigned else list(db.scalars(select(Enrollment.student_id).where(Enrollment.course_id==ex.course_id).order_by(Enrollment.student_id)))
+        try:rank=roster.index(student_id)
+        except ValueError:raise HTTPException(409,'Your seat is not in this viva roster. Ask your teacher to check the assigned students.')
+        cohort,position=divmod(rank,rotation_size)
+        pool_ids=[q.id for q in questions];combinations=comb(len(pool_ids),count)
+        if combinations<rotation_size:raise HTTPException(409,'This pool cannot make a different question set for every student in the group. Ask your teacher to add questions.')
+        rng=Random(f'{ex.id}:{cohort}:sets')
+        if combinations<=2**63-1:ranks=rng.sample(range(combinations),rotation_size)
+        else:
+            ranks=set();bits=combinations.bit_length()
+            while len(ranks)<rotation_size:
+                candidate=rng.getrandbits(bits)
+                if candidate<combinations:ranks.add(candidate)
+            ranks=sorted(ranks)
+        patterns=[combination_at(pool_ids,count,rank) for rank in ranks]
+        for pattern_index,pattern in enumerate(patterns):Random(f'{ex.id}:{cohort}:{pattern_index}:order').shuffle(pattern)
+        return patterns[position]
+    if not rotation_size:
+        if len(questions)!=count:raise HTTPException(409,'This older viva has a mismatched approved pool. Ask your teacher to publish a new fixed-count viva.')
+        return [q.id for q in questions]
+    if len(questions)!=count*rotation_size:
+        raise HTTPException(409,'This viva has an incomplete approved question-pattern bank. Ask your teacher to review and publish it again.')
+    assigned=ex.config.get('student_ids') or []
+    roster=sorted(set(assigned)) if assigned else list(db.scalars(select(Enrollment.student_id).where(Enrollment.course_id==ex.course_id).order_by(Enrollment.student_id)))
+    try:rank=roster.index(student_id)
+    except ValueError:raise HTTPException(409,'Your seat is not in this viva roster. Ask your teacher to check the assigned students.')
+    cohort,position=divmod(rank,rotation_size)
+    result=[]
+    for slot in range(count):
+        order=list(range(rotation_size));Random(f'{ex.id}:{cohort}:{slot}').shuffle(order)
+        variant=order[position]
+        question=next((q for q in questions if q.content.get('variant_slot')==slot and q.content.get('variant_index')==variant),None)
+        if question is None:raise HTTPException(409,'This viva is missing an approved question pattern. Ask your teacher to complete the question bank.')
+        result.append(question.id)
+    return result
+
 @router.post('/vivas/{eid}/start')
 def start(eid:int,tasks:BackgroundTasks,user=Depends(current_user),db=Depends(get_db)):
     role(user,'student');ex=exam_access(db,user,eid)
@@ -390,8 +535,7 @@ def start(eid:int,tasks:BackgroundTasks,user=Depends(current_user),db=Depends(ge
         if value:
             date=utc_naive(datetime.fromisoformat(value))
             if (key=='starts' and stamp<date) or (key=='ends' and stamp>=date):raise HTTPException(409,'Viva is outside its availability window.')
-    ids=list(db.scalars(select(VivaQuestion.id).where(VivaQuestion.viva_id==eid,VivaQuestion.approved.is_(True)).order_by(VivaQuestion.id)))
-    if len(ids)!=ex.config['count']:raise HTTPException(409,'This older viva has a mismatched approved pool. Ask your teacher to publish a new fixed-count viva.')
+    ids=assigned_question_ids(db,ex,user.id)
     expiry=stamp+timedelta(seconds=QUESTION_SECONDS*len(ids))
     if ex.config.get('ends'):expiry=min(expiry,utc_naive(datetime.fromisoformat(ex.config['ends'])))
     s=OralSession(viva_id=eid,student_id=user.id,question_ids=ids,cursor=0,turn=0,follow_depth=0,status='IN_PROGRESS',expires=expiry,next_prompt=clock_state(min(expiry,stamp+timedelta(seconds=QUESTION_SECONDS))))
@@ -492,8 +636,9 @@ def finalize(db,s,ex,user,automated=False):
     if any(r.flagged for r in reviews):db.rollback();raise HTTPException(409,'Resolve flagged evaluations before finalizing.')
     for r in reviews:
         r.finalized=True
-    # Official marks belong to the teacher record only. Do not generate student-facing
-    # grading notifications or change the student's private practice mastery/revision queue.
+    # Publish finalized marks and feedback only to this session's student. Keep their
+    # private practice mastery/revision queue separate from official assessment marks.
+    notify(db,s.student_id,ex.course_id,f'oral-final:{s.id}','Viva results are ready',f'{ex.title} has been reviewed by your teacher. Open Assigned viva to see your marks and feedback.','formal-viva')
     audit(db,user,'viva auto-finalized' if automated else 'viva finalized',s.id);db.commit();db.refresh(s)
 
 def auto_finalize(db,s,ex):
@@ -532,12 +677,13 @@ async def regenerate(eid:int,qid:int,user=Depends(current_user),db=Depends(get_d
     config={**ex.config,'count':1,'total_marks':q.marks,'bloom_distribution':{},'question_types':[q.content['question_type']]}
     topics=[{'id':t.id,'name':t.name,'clo':t.clo,'source_ids':(t.structure or {}).get('source_ids',[])} for t in db.scalars(select(Topic).where(Topic.course_id==ex.course_id)) if visible_topic(t)]
     try:
-        generated,provider=await grounded.questions(evidence,topics,config);draft=generated[0];validate_topic(db,ex,draft);sources=validate_citations(draft.citations,evidence)
+        generated,provider=await asyncio.wait_for(grounded.questions(evidence,topics,config),timeout=45);draft=generated[0];validate_topic(db,ex,draft);sources=validate_citations(draft.citations,evidence)
         if draft.question_type not in config['question_types'] or (config['difficulty']!='Mixed' and draft.difficulty!=int(config['difficulty'])):
             raise ValueError('Regenerated question does not match the requested type or difficulty.')
     except Exception:raise HTTPException(502,'Regeneration failed validation; the previous draft was preserved.')
     # Recheck publication after the provider call before changing the draft.
     claim=db.execute(update(VivaExam).where(VivaExam.id==eid,VivaExam.status=='DRAFT').values(status='DRAFT'))
     if claim.rowcount!=1:db.rollback();raise HTTPException(409,'Viva was published during generation.')
-    q.prompt=draft.question_text;q.topic_id=draft.topic_id;q.content={**draft.model_dump(),'sources':sources,'provider':provider};q.approved=False
+    variant_slot=q.content.get('variant_slot');variant_index=q.content.get('variant_index')
+    q.prompt=draft.question_text;q.topic_id=draft.topic_id;q.content={**draft.model_dump(),'sources':sources,'provider':provider,**({'variant_slot':variant_slot,'variant_index':variant_index} if variant_slot is not None and variant_index is not None else {})};q.approved=False
     db.commit();return exam_payload(db,ex,True)

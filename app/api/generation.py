@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter,Depends,HTTPException
 from pydantic import BaseModel,Field
 from sqlalchemy import select
@@ -78,7 +79,7 @@ async def generate_question(cid:int,data:GenerationInput,user=Depends(current_us
         context=evidence(db,cid)
     from app.config import LLM_EXCERPTS_PER_CALL
     context=focus(context,topic.name+' '+(topic.description or ''),LLM_EXCERPTS_PER_CALL)
-    try:draft=await structured_generation(f'Create one unambiguous multiple-choice question for topic {topic.name}, topic_id={topic.id}. Give the zero-based correct option index, evidence-based explanation, misconception, Bloom level and difficulty 1–3. Cite provided source IDs. Do not use evidence from unrelated topics.',context,QuestionDraft)
+    try:draft=await asyncio.wait_for(structured_generation(f'Create one unambiguous multiple-choice question for topic {topic.name}, topic_id={topic.id}. Give the zero-based correct option index, evidence-based explanation, misconception, Bloom level and difficulty 1–3. Cite provided source IDs. Do not use evidence from unrelated topics.',context,QuestionDraft),timeout=45)
     except Exception:raise HTTPException(503,'Generation failed validation. Write the question manually or try again.')
     mapping={c['id']:c for c in context}
     if draft.question.topic_id!=topic.id or not set(draft.source_ids)<=mapping.keys():raise HTTPException(502,'Generated topic or citation failed validation.')
@@ -93,7 +94,7 @@ class BatchGenerationInput(GenerationInput):
     page_from:int|None=Field(default=None,ge=1)
     page_to:int|None=Field(default=None,ge=1)
     heading:str=Field(default='',max_length=200)
-    count:int=Field(default=10,ge=4,le=20)
+    count:int=Field(default=25,ge=1,le=30)
 
 @router.post('/{cid}/questions/generate-batch',status_code=201)
 async def generate_batch(cid:int,data:BatchGenerationInput,user=Depends(current_user),db=Depends(get_db)):
@@ -111,12 +112,13 @@ async def generate_batch(cid:int,data:BatchGenerationInput,user=Depends(current_
         else:scope.heading=topic.name
     context=resolve(db,cid,scope,limit=None)
     context=spread(context,min(len(context),max(12,data.count*3)))
-    config={'count':data.count,'total_marks':data.count,'difficulty':'Mixed','question_types':['MCQ'],'bloom_distribution':{},'force_topic_id':topic.id if topic else None,'coverage_instruction':'Cover distinct definitions, relationships, applications, examples, boundary cases and misconceptions actually supported by the material. Do not paraphrase the same fact repeatedly. Explain the correct rule and why distractors fail in simple language.'}
+    config={'count':data.count,'total_marks':data.count,'difficulty':'Mixed','question_types':['MCQ'],'bloom_distribution':{},'force_topic_id':topic.id if topic else None,'allow_partial_questions':True,'coverage_instruction':'Cover distinct definitions, relationships, applications, examples, boundary cases and misconceptions actually supported by the material. Do not paraphrase the same fact repeatedly. Explain the correct rule and why distractors fail in simple language.'}
     existing=set(db.scalars(select(Question.prompt).where(Question.course_id==cid)))
     try:
-        # grounded.questions keeps only questions that pass every check and keeps asking
-        # (in small requests) until the requested number is reached.
-        drafts,provider=await grounded.questions(context,[{'id':topic.id,'name':topic.name,'description':topic.description,'source_ids':(topic.structure or {}).get('source_ids',[])}] if topic else [],config,existing_prompts=list(existing))
+        # Keep every source-checked question as a draft even when the provider cannot
+        # complete the requested bank. The teacher must review all saved drafts.
+        drafts,provider=await asyncio.wait_for(grounded.questions(context,[{'id':topic.id,'name':topic.name,'description':topic.description,'source_ids':(topic.structure or {}).get('source_ids',[])}] if topic else [],config,existing_prompts=list(existing)),timeout=90)
+        if not drafts:raise ValueError('No questions passed the source checks. Select more material or narrow the request.')
         prompts=set()
         for q in drafts:
             if len(set(q.options))!=len(q.options) or any(not o.strip() for o in q.options) or q.question_type!='MCQ' or (topic is not None and q.topic_id!=topic.id) or q.question_text in existing or q.question_text.casefold() in prompts:raise ValueError('Invalid topic/type or duplicate question.')
@@ -133,7 +135,10 @@ async def generate_batch(cid:int,data:BatchGenerationInput,user=Depends(current_
         db.rollback()
         detail=str(exc) if isinstance(exc,ValueError) and 'questions passed' in str(exc) else 'The batch failed source, topic or duplicate validation.'
         raise HTTPException(502,detail+' No questions were saved. Try a smaller batch or narrower material selection.')
-    return {'created':len(drafts),'review_required':True,'message':'Review and approve each draft in the question bank before students can use it.'}
+    missing=max(0,data.count-len(drafts))
+    message=(f'{len(drafts)} of {data.count} requested drafts were generated and saved for teacher review. '
+             +('Generate the remaining questions in another batch.' if missing else 'Review every draft before approving it.'))
+    return {'created':len(drafts),'requested':data.count,'missing':missing,'review_required':True,'message':message}
 
 
 @router.post('/{cid}/material-topics')

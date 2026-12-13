@@ -1,12 +1,12 @@
 from fastapi import APIRouter,Depends,HTTPException,UploadFile,File
 from fastapi.responses import Response
-from sqlalchemy import select
+from sqlalchemy import select,or_,case
 from app.db import get_db
 from app.models import StudyPlan,StudyTask,Notification,Session,Enrollment,User,now
 from app.schemas import PlanInput,TaskState,ProfileUpdate,PasswordChange
 from app.auth.security import current_user,role,course_access,check_password,hasher,audit,teacher_courses
 from app.services.planning import create_plan,serialize_plan,reschedule
-from app.services.notifications import refresh
+from app.services.notifications import refresh,VIVA_REMINDER_PREFIXES
 router=APIRouter(prefix='/api')
 @router.get('/courses/{cid}/planner')
 def read_plan(cid:int,user=Depends(current_user),db=Depends(get_db)):
@@ -27,15 +27,26 @@ def set_task(tid:int,data:TaskState,user=Depends(current_user),db=Depends(get_db
     return {'ok':True,'message':'Study activity updated. Assessment evidence determines mastery.'}
 @router.get('/notifications')
 def notifications(user=Depends(current_user),db=Depends(get_db)):
-    refresh(db,user)
+    visible_viva_keys=refresh(db,user)
     query=select(Notification).where(Notification.user_id==user.id)
     if user.role!='admin':
         accessible=teacher_courses(user) if user.role=='teacher' else select(Enrollment.course_id).where(Enrollment.student_id==user.id)
         query=query.where(Notification.course_id.is_(None)|Notification.course_id.in_(accessible))
     if user.role=='teacher':query=query.where(Notification.target!='viva-review',~Notification.event_key.startswith('viva:'))
-    if user.role=='student':query=query.where(~Notification.event_key.startswith('oral-final:'))
-    rows=db.scalars(query.order_by(Notification.read.asc(),Notification.created.desc(),Notification.id.desc()).limit(100)).all()
-    return [{'id':n.id,'course_id':n.course_id,'title':n.title,'message':('Your assigned assessment has been reviewed. Contact your teacher for feedback.' if user.role=='student' and n.event_key.startswith(('oral-final:','grade:')) else n.message),'target':n.target,'read':n.read,'created':n.created} for n in rows]
+    ordering=[Notification.read.asc(),Notification.created.desc(),Notification.id.desc()]
+    if user.role=='student':
+        # Hide stale reminders before applying the inbox limit, including read reminders.
+        is_viva_reminder=or_(*(Notification.event_key.startswith(prefix) for prefix in VIVA_REMINDER_PREFIXES))
+        query=query.where(or_(~is_viva_reminder,Notification.event_key.in_(visible_viva_keys)))
+        ordering.insert(0,case((Notification.event_key.startswith('viva-timeout:'),0),else_=1))
+    rows=db.scalars(query.order_by(*ordering).limit(100)).all()
+    result=[]
+    for n in rows:
+        row={'id':n.id,'course_id':n.course_id,'title':n.title,'message':('Your assigned assessment has been reviewed. Contact your teacher for feedback.' if user.role=='student' and n.event_key.startswith('grade:') else n.message),'target':n.target,'read':n.read,'created':n.created}
+        if user.role=='student' and n.event_key.startswith(VIVA_REMINDER_PREFIXES):
+            row['viva_id']=int(n.event_key.rsplit(':',1)[1]);row['viva_timed_out']=n.event_key.startswith('viva-timeout:')
+        result.append(row)
+    return result
 @router.post('/notifications/{nid}/read')
 def read_notification(nid:int,user=Depends(current_user),db=Depends(get_db)):
     n=db.get(Notification,nid)

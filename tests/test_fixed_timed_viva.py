@@ -48,8 +48,9 @@ def test_exact_five_and_teacher_only_final_marks(clients,monkeypatch):
         assert r['question_id']==q['id'] and r['evaluation']['incorrect_points'] and r['evaluation']['missing_points']
         good(t.put(f"/api/oral-sessions/{sid}/questions/{q['id']}/review",json={'marks':4,'feedback':'Add justification.'}))
     final=good(t.post(f'/api/oral-sessions/{sid}/finalize'));assert final['confirmed_marks']==20
-    visible=good(s.get(f'/api/oral-sessions/{sid}'));assert visible['confirmed_marks'] is None and visible['percentage'] is None and visible['reviews']==[]
-    assert visible['status']=='SUBMITTED' and visible['responses']==[] and visible['submitted_count']==5
+    visible=good(s.get(f'/api/oral-sessions/{sid}'))
+    assert visible['status']=='FINALIZED' and visible['confirmed_marks']==20 and visible['percentage']==80
+    assert len(visible['responses'])==5 and len(visible['reviews'])==5 and visible['submitted_count']==5
 
 
 def test_server_timeout_draft_and_closed_browser_recovery(clients,monkeypatch):
