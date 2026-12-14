@@ -14,7 +14,10 @@ def public(user):
     profile=dict(user.profile or {});photo=profile.pop('_private_photo',None)
     return dict(id=user.id,name=user.name,email=user.email,university_id=user.university_id,role=user.role,profile=profile,photo_version=photo.get('version') if isinstance(photo,dict) else None)
 def teacher_self_registration_enabled():
-    return os.getenv('ALLOW_SELF_REGISTER_TEACHERS', 'false').strip().lower() == 'true'
+    configured=os.getenv('ALLOW_SELF_REGISTER_TEACHERS')
+    if configured is not None and configured.strip():
+        return configured.strip().lower()=='true'
+    return True
 
 def email_delivery_ready():
     return bool(os.getenv('SMTP_HOST','').strip() and os.getenv('SMTP_FROM','').strip() and
@@ -22,6 +25,13 @@ def email_delivery_ready():
 
 def registration_email_ready():
     return email_delivery_ready() and bool(os.getenv('EMAIL_VERIFICATION_PEPPER') or os.getenv('SMTP_PASSWORD'))
+
+def unverified_registration_enabled():
+    """Allow signup without email delivery unless an operator explicitly disables it."""
+    configured=os.getenv('ALLOW_UNVERIFIED_REGISTRATION')
+    if configured is not None and configured.strip():
+        return configured.strip().lower()=='true'
+    return True
 
 def verification_digest(email,code):
     pepper=os.getenv('EMAIL_VERIFICATION_PEPPER') or os.getenv('SMTP_PASSWORD')
@@ -47,10 +57,12 @@ def new_verification_code():
     return f'{secrets.randbelow(100_000_000):08d}'
 
 @router.post('/register',status_code=202)
-def register(data:Register,request:Request,db=Depends(get_db)):
+def register(data:Register,request:Request,response:Response,db=Depends(get_db)):
     throttle(db,'register:'+request.client.host,20)
     throttle(db,'verification-send:'+data.email,3)
-    if not registration_email_ready():raise HTTPException(503,'Email verification is not configured. Ask the administrator to set up SMTP.')
+    email_ready=registration_email_ready()
+    if not email_ready and not unverified_registration_enabled():
+        raise HTTPException(503,'Email verification is not configured. Ask the administrator to set up SMTP or enable unverified registration for this demo.')
     stamp=now()
     db.execute(delete(EmailVerification).where(EmailVerification.expires<=stamp-timedelta(days=1)))
     if db.scalar(select(User.id).where((User.email==data.email)|(User.university_id==data.university_id))):
@@ -62,6 +74,22 @@ def register(data:Register,request:Request,db=Depends(get_db)):
         teacher_key_digest=digest(data.teacher_key)
         invite=db.scalar(select(TeacherKey.id).where(TeacherKey.digest==teacher_key_digest,TeacherKey.revoked.is_(False),TeacherKey.expires>stamp,TeacherKey.uses<TeacherKey.limit))
         if not invite:raise HTTPException(403,'Invalid, expired, revoked or exhausted faculty invite.')
+    if not email_ready:
+        # Signup without mail must still persist through the configured SQLAlchemy database.
+        # Faculty invite requirements continue to apply, and invites are consumed atomically.
+        pending=db.get(EmailVerification,data.email)
+        if pending is not None:db.delete(pending)
+        if data.role=='teacher' and teacher_key_digest:
+            invite=db.execute(update(TeacherKey).where(TeacherKey.digest==teacher_key_digest,TeacherKey.revoked.is_(False),TeacherKey.expires>stamp,TeacherKey.uses<TeacherKey.limit).values(uses=TeacherKey.uses+1))
+            if invite.rowcount!=1:
+                db.rollback();raise HTTPException(403,'The faculty invitation expired or was already used. Ask your administrator for a new code.')
+        user=User(name=data.name,email=data.email,university_id=data.university_id,password=hasher.hash(data.password),role=data.role,profile=data.model_dump(include={'department','program','semester','campus','designation'}))
+        db.add(user)
+        try:db.commit()
+        except IntegrityError:
+            db.rollback();raise HTTPException(409,'Email or university ID is already registered.')
+        response.status_code=201
+        return {'user':public(user),'message':'Account created and saved. Sign in with your email and password.'}
     code=new_verification_code()
     pending=db.get(EmailVerification,data.email)
     if pending is None:pending=EmailVerification(email=data.email)

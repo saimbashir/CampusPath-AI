@@ -110,11 +110,12 @@ So: **1 API key is enough, 2 is the complete experience.** Both are free.
 ## Step 6 — First use (any department, any teacher)
 
 1. Open the address → **Sign in** with `ADMIN_EMAIL` / `ADMIN_PASSWORD`.
-2. **Administration → Faculty invitations**: type your admin password → **Create faculty invitation**.
-   Copy the code (shown once) and send it privately to a teacher. Repeat for each teacher, or set
-   "Teachers who can use it" to e.g. 10 for a whole department.
-3. The teacher opens **Create account**, chooses **Teacher**, pastes the code, and fills in their
-   department. Then: **My courses → Create a course section** (any subject) → **Course materials →
+2. By default, students and teachers can create their own accounts. Self-registered teacher
+   workspaces are not verified faculty. To require faculty invitations, set
+   `ALLOW_SELF_REGISTER_TEACHERS=false`, redeploy, then use **Administration → Faculty invitations**.
+   Share each invitation privately; it is shown once. You can limit how many teachers use it.
+3. The teacher opens **Create account**, chooses **Teacher**, and fills in their department. Then:
+   **My courses → Create a course section** (any subject) → **Course materials →
    upload the book / slides** → **Question bank → generate questions** → approve them.
 4. The teacher shares the course **enrollment code** (shown on the teacher Overview).
 5. Students **Create account** as Student → **My courses → Join course** with that code.

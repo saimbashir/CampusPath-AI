@@ -82,7 +82,7 @@ python scripts/manage.py create-admin --email administrator@your-university.exam
 python scripts/manage.py invite --admin-email administrator@your-university.example --days 7 --uses 1
 ```
 
-The commands request passwords interactively. The invitation is shown once in the administrator terminal for private delivery; only its digest is stored. It is never returned through an API, template or static JavaScript. A verified teacher registers with that invitation and subsequently logs in with their own email/password. Revoke invitations in the admin interface; rotate by revoking and creating a new invitation.
+The commands request passwords interactively. The invitation is shown once in the administrator terminal for private delivery; only its digest is stored. It is never returned through an API, template or static JavaScript. Teacher self-registration is enabled by default for the evaluation build; set `ALLOW_SELF_REGISTER_TEACHERS=false` to require an invitation. Self-registered teacher workspaces are not verified faculty and cannot access courses they do not own or teach. Revoke invitations in the admin interface; rotate by revoking and creating a new invitation.
 
 Teacher → create course section → add/upload course material → edit course concepts → write or generate question drafts → review and approve → share enrollment code. Student → register → join → diagnostic/practice → tutor → revision. Teachers only see enrolled students in their own sections.
 
